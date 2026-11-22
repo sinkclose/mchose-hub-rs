@@ -1,0 +1,110 @@
+name: Release
+
+# Bump `version` in Cargo.toml and push to main: this builds the Arch package
+# and publishes it as a GitHub release tagged v<version>. Versions that already
+# have a release are skipped. Run it by hand to publish the current version
+# or to dry-run the build (untick "publish").
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release (untick for a build-only dry run)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      needed: ${{ steps.version.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version and look for an existing release
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          [ -n "$version" ] || { echo "no version in Cargo.toml"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1 && [ "${{ github.event_name }}" = push ]; then
+            echo "v$version is already released, nothing to do"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  package:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install toolchain
+        run: pacman -Syu --noconfirm --needed git sudo rust
+
+      - uses: actions/checkout@v4
+
+      - name: Build the package
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          chown -R builder: "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg -sf --noconfirm"
+
+      - name: Collect and describe the package
+        run: |
+          mkdir dist
+          cp packaging/arch/*.pkg.tar.zst dist/
+          cd dist
+          sha256sum -- *.pkg.tar.zst | tee SHA256SUMS
+          pacman -Qip -- *.pkg.tar.zst
+          pacman -Qlp -- *.pkg.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [check, package]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-package
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.check.outputs.version }}
+        run: |
+          notes="Install with \`sudo pacman -U mchose-hub-rs-*.pkg.tar.zst\`, then replug the keyboard once so the udev rule applies."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --generate-notes \
+              --notes "$notes"
+          fi

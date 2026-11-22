@@ -46,7 +46,15 @@ the HID frame log on the Diagnostics page is the most useful thing to attach.
 
 ### Arch Linux
 
-The PKGBUILD in `packaging/arch` builds straight from the checkout:
+Every version bump in `Cargo.toml` pushed to `main` is built in an Arch container and
+published as a [release](https://github.com/sinkclose/mchose-hub-rs/releases)
+with the package and a `SHA256SUMS` file:
+
+```sh
+sudo pacman -U mchose-hub-rs-*.pkg.tar.zst
+```
+
+Or build it yourself: the PKGBUILD in `packaging/arch` builds straight from the checkout:
 
 ```sh
 git clone https://github.com/sinkclose/mchose-hub-rs
@@ -73,6 +81,14 @@ Without the udev rule the Device page lists the `hidraw` nodes it cannot open.
 If `pkexec` is available the app can write a rule for that specific device to
 `/etc/udev/rules.d/` for you; otherwise it shows the rule with a copy button so
 you can install it by hand.
+
+## Releases
+
+`.github/workflows/release.yml` reads `version` from `Cargo.toml` when it changes on
+`main`. If `v<version>` has no release yet, it builds the package with `makepkg`
+(which runs the tests) and creates the release. To publish the current version
+without a bump, or to dry-run the build, start the workflow by hand from the
+Actions tab. `ci.yml` runs `cargo test` on every push and pull request.
 
 ## Translations
 
