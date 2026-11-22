@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=MCHOSE Hub
+Name[ru]=MCHOSE Hub
+GenericName=Keyboard configurator
+GenericName[ru]=Настройка клавиатуры
+Comment=Configure MCHOSE keyboards: lighting, keys, profiles and diagnostics
+Comment[ru]=Настройка клавиатур MCHOSE: подсветка, клавиши, профили и диагностика
+Exec=mchose-hub-rs
+Icon=mchose-hub-rs
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=MCHOSE;keyboard;rgb;hid;клавиатура;подсветка;
+StartupWMClass=mchose-hub-rs
+StartupNotify=true

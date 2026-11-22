@@ -1,0 +1,86 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+flamegraph.svg
+perf.data*
+cargo-timing*.html
+mutants.out*/
+
+# makepkg
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar*
+/packaging/arch/*.src.tar*
+/packaging/arch/*.log
+/packaging/arch/*.sig
+/packaging/arch/.SRCINFO
+/packaging/arch/.BUILDINFO
+/packaging/arch/.MTREE
+/packaging/arch/.PKGINFO
+
+# Local config, secrets, captures
+.env
+.env.*
+*.pem
+*.key
+*.pcap
+*.pcapng
+*.hidlog
+/dumps/
+/captures/
+/scratch/
+
+# Editors and IDEs
+.idea/
+.vscode/
+.devin/
+.windsurf/
+.cursor/
+.zed/
+.fleet/
+*.iml
+*.sublime-*
+*.swp
+*.swo
+*~
+\#*\#
+.\#*
+.vim/
+.helix/
+
+# AI tooling
+.claude/
+.aider*
+.continue/
+CLAUDE.local.md
+AGENTS.local.md
+
+# OS junk
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.directory
+.Trash-*
+.fuse_hidden*
+.nfs*
+*.lnk
+
+# Temp, backup, patches
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.old
+*.log
+*.core
+core
+core.[0-9]*
+/tmp/

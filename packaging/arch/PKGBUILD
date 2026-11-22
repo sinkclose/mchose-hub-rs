@@ -1,0 +1,67 @@
+# Maintainer: sinkclose
+#
+# Builds the checkout this file lives in (packaging/arch/ inside the repo),
+# so no tarball or tag is needed:
+#
+#   cd packaging/arch && makepkg -si
+
+_root="$(realpath "$startdir/../..")"
+
+pkgname=mchose-hub-rs
+pkgver="$(sed -n 's/^version = "\(.*\)"/\1/p' "$_root/Cargo.toml" | head -n1)"
+pkgrel=3
+pkgdesc='Native MCHOSE keyboard configurator: lighting, per-key colour, profiles, diagnostics'
+arch=('x86_64' 'aarch64')
+url='https://github.com/sinkclose/mchose-hub-rs'
+license=('MIT')
+depends=(
+  'gcc-libs'
+  'glibc'
+  'libglvnd'
+  'libx11'
+  'libxcb'
+  'libxcursor'
+  'libxi'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libxrandr'
+  'noto-fonts'
+  'wayland'
+)
+makedepends=('cargo')
+optdepends=(
+  'polkit: install a udev rule for an unlisted MCHOSE device from the app'
+  'vulkan-icd-loader: alternative GPU backends'
+)
+options=('!lto' '!debug')
+source=()
+
+prepare() {
+  rm -rf "$srcdir/$pkgname"
+  mkdir -p "$srcdir/$pkgname"
+  cp -r "$_root/Cargo.toml" "$_root/Cargo.lock" "$_root/src" "$_root/assets" "$srcdir/$pkgname/"
+  cd "$srcdir/$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  export RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$srcdir=/build"
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$srcdir/$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  install -Dm755 "$srcdir/$pkgname/target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "$startdir/$pkgname.desktop" "$pkgdir/usr/share/applications/$pkgname.desktop"
+  install -Dm644 "$startdir/$pkgname.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$pkgname.svg"
+  install -Dm644 "$startdir/70-mchose.rules" "$pkgdir/usr/lib/udev/rules.d/70-mchose.rules"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

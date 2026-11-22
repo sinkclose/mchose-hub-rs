@@ -1,0 +1,3 @@
+# MCHOSE keyboards: give the logged-in user access to the vendor hidraw
+# interface so MCHOSE Hub can run without root or a per-device rule.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="41e4", TAG+="uaccess"
