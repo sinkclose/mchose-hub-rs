@@ -4,6 +4,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::protocol::{BY_WIRED_REPORT_ID, BY_WIRED_REPORT_LEN};
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct HidrawDevice {
     pub path: String,
@@ -14,16 +16,38 @@ pub struct HidrawDevice {
     pub serial: Option<String>,
     pub usage_page: Option<u16>,
     pub usage: Option<u16>,
+    pub by_wired: bool,
 }
 
 impl HidrawDevice {
+    pub fn usb_revision(&self) -> Option<u16> {
+        let device = Path::new("/sys/class/hidraw").join(&self.node).join("device");
+        let device = fs::canonicalize(device).ok()?;
+        for parent in device.ancestors() {
+            let Ok(vid) = fs::read_to_string(parent.join("idVendor")) else {
+                continue;
+            };
+            let pid = fs::read_to_string(parent.join("idProduct")).ok()?;
+            if u16::from_str_radix(vid.trim(), 16).ok()? != self.vid
+                || u16::from_str_radix(pid.trim(), 16).ok()? != self.pid
+            {
+                return None;
+            }
+            let revision = fs::read_to_string(parent.join("bcdDevice")).ok()?;
+            return u16::from_str_radix(revision.trim(), 16).ok();
+        }
+        None
+    }
+
     pub fn is_by_receiver(&self) -> bool {
         (self.vid, self.pid) == (0x41e4, 0x2001)
     }
 
     pub fn is_control_candidate(&self) -> bool {
-        is_mchose_vendor(self.vid)
-            && (!self.is_by_receiver() || (self.usage_page, self.usage) == (Some(0xff02), Some(2)))
+        self.by_wired
+            || (is_mchose_vendor(self.vid)
+                && (!self.is_by_receiver()
+                    || (self.usage_page, self.usage) == (Some(0xff02), Some(2))))
     }
 
     pub fn vendor_hex(&self) -> String {
@@ -34,8 +58,9 @@ impl HidrawDevice {
     }
 }
 
-fn read_uevent(dir: &Path) -> Option<(u16, u16, String)> {
+fn read_uevent(dir: &Path) -> Option<(u16, u16, u16, String)> {
     let text = fs::read_to_string(dir.join("uevent")).ok()?;
+    let mut bus = 0u16;
     let mut vid = 0u16;
     let mut pid = 0u16;
     let mut name = String::new();
@@ -43,14 +68,15 @@ fn read_uevent(dir: &Path) -> Option<(u16, u16, String)> {
         if let Some(rest) = line.strip_prefix("HID_ID=") {
             let parts: Vec<&str> = rest.split(':').collect();
             if parts.len() == 3 {
-                vid = u16::from_str_radix(parts[1].trim_start_matches('0'), 16).unwrap_or(0);
-                pid = u16::from_str_radix(parts[2].trim_start_matches('0'), 16).unwrap_or(0);
+                bus = u16::from_str_radix(parts[0], 16).ok()?;
+                vid = u16::from_str_radix(parts[1], 16).ok()?;
+                pid = u16::from_str_radix(parts[2], 16).ok()?;
             }
         } else if let Some(rest) = line.strip_prefix("HID_NAME=") {
             name = rest.to_string();
         }
     }
-    Some((vid, pid, name))
+    Some((bus, vid, pid, name))
 }
 
 fn read_uniq(dir: &Path) -> Option<String> {
@@ -60,15 +86,32 @@ fn read_uniq(dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Minimal HID report-descriptor walker: returns the first Application
-/// collection usage page/usage.
-fn parse_usage(dir: &Path) -> (Option<u16>, Option<u16>) {
-    let Ok(bytes) = fs::read(dir.join("report_descriptor")) else {
-        return (None, None);
-    };
+pub fn by_wired_usage_page(vid: u16, pid: u16) -> Option<u16> {
+    match (vid, pid) {
+        (0x258a, 0x010c) => Some(0xff00),
+        (0x3554, 0xfa09) => Some(0xff04),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ReportGlobals {
+    usage_page: Option<u16>,
+    report_id: u32,
+    report_size: u32,
+    report_count: u32,
+}
+
+/// BY's vendor Feature report may follow keyboard and media collections.
+fn parse_descriptor(bytes: &[u8], by_usage_page: Option<u16>) -> (Option<u16>, Option<u16>, bool) {
     let mut i = 0usize;
-    let mut usage_page: Option<u16> = None;
-    let mut usage: Option<u16> = None;
+    let mut globals = ReportGlobals::default();
+    let mut stack = Vec::new();
+    let mut usage: Option<(u32, usize)> = None;
+    let mut first_application = (None, None);
+    let mut depth = 0usize;
+    let mut by_collection = false;
+    let mut feature_bits = 0u32;
     while i < bytes.len() {
         let prefix = bytes[i];
         if prefix == 0xFE {
@@ -91,30 +134,56 @@ fn parse_usage(dir: &Path) -> (Option<u16>, Option<u16>) {
         if i + 1 + size > bytes.len() {
             break;
         }
-        let data = &bytes[i + 1..i + 1 + size];
-        let value = |d: &[u8]| -> u32 {
-            let mut v = 0u32;
-            for (n, b) in d.iter().enumerate() {
-                v |= (*b as u32) << (8 * n);
+        let mut data = [0; 4];
+        data[..size].copy_from_slice(&bytes[i + 1..i + 1 + size]);
+        let value = u32::from_le_bytes(data);
+        match (item_type, tag) {
+            (0, 0x0a) => {
+                let page = usage
+                    .filter(|&(_, size)| size == 4)
+                    .map(|(usage, _)| (usage >> 16) as u16)
+                    .or(globals.usage_page);
+                if value == 1 && first_application.0.is_none() {
+                    first_application = (page, usage.map(|(usage, _)| usage as u16));
+                    if by_usage_page.is_none() {
+                        break;
+                    }
+                }
+                if depth == 0 {
+                    by_collection = value == 1 && by_usage_page.is_some() && page == by_usage_page;
+                }
+                depth += 1;
             }
-            v
-        };
+            (0, 0x0b) if by_collection && globals.report_id == u32::from(BY_WIRED_REPORT_ID) => {
+                feature_bits = feature_bits
+                    .saturating_add(globals.report_size.saturating_mul(globals.report_count));
+            }
+            (0, 0x0c) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    by_collection = false;
+                }
+            }
+            (1, 0) => globals.usage_page = Some(value as u16),
+            (1, 7) => globals.report_size = value,
+            (1, 8) => globals.report_id = value,
+            (1, 9) => globals.report_count = value,
+            (1, 10) => stack.push(globals),
+            (1, 11) => {
+                if let Some(previous) = stack.pop() {
+                    globals = previous;
+                }
+            }
+            (2, 0) => usage = Some((value, size)),
+            _ => {}
+        }
         if item_type == 0 {
-            // main item
-            if tag == 0x0A {
-                return (usage_page, usage);
-            }
-        } else if item_type == 1 {
-            // global
-            if tag == 0x00 {
-                usage_page = Some(value(data) as u16);
-            }
-        } else if item_type == 2 && tag == 0x00 {
-            usage = Some(value(data) as u16);
+            usage = None;
         }
         i += 1 + size;
     }
-    (usage_page, usage)
+    let by_wired = feature_bits == ((BY_WIRED_REPORT_LEN - 1) * 8) as u32;
+    (first_application.0, first_application.1, by_wired)
 }
 
 pub fn enumerate() -> Vec<HidrawDevice> {
@@ -125,13 +194,19 @@ pub fn enumerate() -> Vec<HidrawDevice> {
     for entry in entries.flatten() {
         let node = entry.file_name().to_string_lossy().to_string();
         let device_dir = entry.path().join("device");
-        let Some((vid, pid, name)) = read_uevent(&device_dir) else {
+        let Some((bus, vid, pid, name)) = read_uevent(&device_dir) else {
             continue;
         };
         if vid == 0 || pid == 0 {
             continue;
         }
-        let (usage_page, usage) = parse_usage(&device_dir);
+        let by_usage_page = if bus == 3 {
+            by_wired_usage_page(vid, pid)
+        } else {
+            None
+        };
+        let descriptor = fs::read(device_dir.join("report_descriptor")).unwrap_or_default();
+        let (usage_page, usage, by_wired) = parse_descriptor(&descriptor, by_usage_page);
         out.push(HidrawDevice {
             path: format!("/dev/{node}"),
             node: node.clone(),
@@ -141,6 +216,7 @@ pub fn enumerate() -> Vec<HidrawDevice> {
             serial: read_uniq(&device_dir),
             usage_page,
             usage,
+            by_wired,
         });
     }
     out.sort_by_key(|d| (d.vid, d.pid, d.node.clone()));
@@ -171,7 +247,7 @@ pub fn probe_family(
     log: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<crate::protocol::FrameLog>>>,
 ) -> Option<crate::protocol::Family> {
     for family in [crate::protocol::Family::Glw, crate::protocol::Family::Qhw] {
-        let Ok(link) = crate::protocol::HidLink::open(path, family, log.clone()) else {
+        let Ok(link) = crate::protocol::HidLink::open(path, family, false, log.clone()) else {
             continue;
         };
         let probe = match family {
@@ -197,4 +273,38 @@ pub fn read_file_head(path: &str, n: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_by_feature_report_after_non_vendor_collections() {
+        let wire = by_wired_usage_page(0x258a, 0x010c);
+        let media = [0x05, 0x0c, 0x09, 1, 0xa1, 1, 0xc0];
+        let feature = [
+            0x06, 0x00, 0xff, 0x09, 1, 0xa1, 1, 0x85, 6, 0x75, 8, 0x96, 0x07, 0x02, 0xb1, 2, 0xc0,
+        ];
+        let descriptor = [media.as_slice(), feature.as_slice()].concat();
+        assert_eq!(
+            parse_descriptor(&descriptor, wire),
+            (Some(12), Some(1), true)
+        );
+        assert_eq!(parse_descriptor(&media, wire), (Some(12), Some(1), false));
+        assert!(!parse_descriptor(&descriptor, by_wired_usage_page(0x258a, 0x010d)).2);
+
+        let mut short_feature = feature;
+        short_feature[13] = 0; // report ID 6 can also carry a short feature report
+        assert!(!parse_descriptor(&short_feature, wire).2);
+    }
+
+    #[test]
+    fn keeps_by_receiver_usage() {
+        let descriptor = [0x06, 0x02, 0xff, 0x09, 2, 0xa1, 1, 0xc0];
+        assert_eq!(
+            parse_descriptor(&descriptor, None),
+            (Some(0xff02), Some(2), false)
+        );
+    }
 }

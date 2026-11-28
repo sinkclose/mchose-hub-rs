@@ -35,6 +35,7 @@ pub struct DeviceRow {
     pub model_name: Option<String>,
     pub model_image: Option<String>,
     pub usage_page: Option<u16>,
+    pub by_wired: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -490,6 +491,7 @@ impl Worker {
                         .and_then(|c| c.device_image.clone().or_else(|| c.image.clone()))
                 }),
                 usage_page: device.usage_page,
+                by_wired: device.by_wired,
             });
         }
         let status = StatusDto {
@@ -508,7 +510,7 @@ impl Worker {
         if !hid::can_open(&target.path) {
             anyhow::bail!("нет доступа к {}", target.path);
         }
-        let family = if target.is_by_receiver() {
+        let family = if target.is_by_receiver() || target.by_wired {
             Family::By
         } else {
             hid::probe_family(&target.path, self.log.clone())
@@ -522,11 +524,20 @@ impl Worker {
             name: target.name.clone(),
             serial: target.serial.clone(),
             path: target.path.clone(),
+            usb_revision: target.usb_revision(),
         };
-        let mut device = Device::open(&target.path, identity, family, self.log.clone())?;
+        let mut device = Device::open(
+            &target.path,
+            identity,
+            family,
+            target.by_wired,
+            self.log.clone(),
+        )?;
         if family == Family::By {
-            if let Some(model) = device.receiver_model()? {
+            if let Some(model) = device.by_model()? {
                 device.identity.name = model.into();
+            } else if target.by_wired {
+                anyhow::bail!("неизвестная модель проводной клавиатуры BY");
             }
         }
         self.session = Some(Session {

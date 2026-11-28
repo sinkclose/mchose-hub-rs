@@ -34,6 +34,7 @@ fn snapshot(family: Family) -> Box<Snapshot> {
             name: name.into(),
             serial: None,
             path: "/dev/hidraw1".into(),
+            usb_revision: Some(0x3001),
         },
         family,
         firmware: None,
@@ -80,7 +81,8 @@ fn frame(
     events: Vec<egui::Event>,
     app: &mut App,
 ) -> egui::FullOutput {
-    ctx.run(
+    let mut overflow = 0.0;
+    let output = ctx.run(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -90,14 +92,75 @@ fn frame(
             ..Default::default()
         },
         |ctx| {
-            let overflow = app.show(ctx);
-            assert!(
-                overflow <= 1.0,
-                "{:?} at {width} dp overflows by {overflow} dp",
-                app.view
-            );
+            overflow = app.show(ctx);
         },
-    )
+    );
+    if overflow > 1.0 {
+        let mut widest: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) => Some((rect.rect.right(), rect.rect.left(), rect.rect.width(), format!("fill {:?} stroke {:?} round {:?}", rect.fill, rect.stroke, rect.rounding))),
+                egui::Shape::Text(text) => Some((text.pos.x + text.galley.rect.width(), text.pos.x, text.galley.rect.width(), "text".to_owned())),
+                _ => None,
+            })
+            .collect();
+        widest.sort_by(|a, b| b.0.total_cmp(&a.0));
+        panic!(
+            "{:?} at {width} dp overflows by {overflow} dp; widest right/left/width: {:?}",
+            app.view,
+            &widest[..widest.len().min(8)]
+        );
+    }
+    output
+}
+
+#[test]
+fn auto_connect_prefers_accessible_by_usb_over_the_receiver() {
+    let ctx = egui::Context::default();
+    let receiver = DeviceRow {
+        vid: 0x41e4,
+        pid: 0x2001,
+        vid_hex: "41e4".into(),
+        pid_hex: "2001".into(),
+        node: "hidraw2".into(),
+        name: "MCHOSE 2.4G Wireless".into(),
+        accessible: true,
+        model_name: None,
+        model_image: None,
+        usage_page: Some(0xff02),
+        by_wired: false,
+    };
+    for (accessible, expected) in [(true, "hidraw7"), (false, "hidraw2")] {
+        let (tx, jobs) = mpsc::channel();
+        let (_events, rx) = mpsc::channel();
+        let mut app = App::with_channels(&ctx, Mode::Light, tx, rx);
+        let wired = DeviceRow {
+            vid: 0x258a,
+            pid: 0x010c,
+            vid_hex: "258a".into(),
+            pid_hex: "010c".into(),
+            node: "hidraw7".into(),
+            name: "BY Tech Gaming Keyboard".into(),
+            accessible,
+            usage_page: Some(1),
+            by_wired: true,
+            ..receiver.clone()
+        };
+        app.status = Some(StatusDto {
+            devices: vec![wired, receiver.clone()],
+            permission: PermissionReport {
+                needs_action: !accessible,
+                devices: vec![],
+                rule: None,
+                rule_path: None,
+                pkexec_available: false,
+            },
+            catalog: None,
+        });
+        app.auto_connect();
+        assert!(matches!(jobs.try_recv(), Ok(Job::Connect(node)) if node == expected));
+    }
 }
 
 #[test]
@@ -129,6 +192,7 @@ fn pages_fit_the_viewport_in_both_themes() {
                 model_name: None,
                 model_image: None,
                 usage_page: None,
+                by_wired: false,
             }],
             permission: PermissionReport {
                 needs_action: true,
@@ -152,7 +216,7 @@ fn pages_fit_the_viewport_in_both_themes() {
             dir: "RX",
             command: 1,
             offset: 0,
-            bytes: vec![255; 64],
+            bytes: vec![255; crate::protocol::BY_WIRED_REPORT_LEN],
         });
 
         for family in [None, Some(Family::By), Some(Family::Glw)] {
@@ -170,6 +234,102 @@ fn pages_fit_the_viewport_in_both_themes() {
             }
         }
     }
+}
+
+#[test]
+fn advanced_settings_keep_their_layout_when_sleep_is_disabled() {
+    i18n::set(i18n::Lang::Ru);
+    let ctx = egui::Context::default();
+    crate::load_fonts(&ctx);
+    theme::apply(&ctx, Mode::Dark);
+    ctx.style_mut(|style| style.animation_time = 0.0);
+    let p = Palette::dark();
+    let (tx, jobs) = mpsc::channel();
+    let (_events, rx) = mpsc::channel();
+    let mut app = App::with_channels(&ctx, Mode::Dark, tx, rx);
+    let mut device = snapshot(Family::By);
+    let performance = device.performance.as_mut().unwrap();
+    performance.sleep_timer = SleepTimer::from_steps(6);
+    performance.polling_rate = Some(PollingRate::Hz1000);
+    app.update_device(device);
+    app.advanced_open = true;
+
+    let draw = |app: &mut App, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(810.0, 460.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.advanced_options(ui, &p);
+                });
+            },
+        )
+    };
+    let text_center = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                assert!(!text.galley.job.justify);
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click = |app: &mut App, pos| {
+        draw(app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            draw(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        draw(app, vec![])
+    };
+
+    let before = draw(&mut app, vec![]);
+    let details = text_center(&before, "Как часто клавиатура передаёт данные компьютеру.")
+        .expect("polling description");
+    let delay = text_center(&before, "3 мин").expect("reported sleep delay");
+    let toggle = text_center(&before, "Не переходить в сон").expect("never-sleep switch");
+    let polling = text_center(&before, "Частота опроса").expect("polling rate row");
+    let choice = text_center(&before, "250 Гц").expect("polling option");
+    assert!(polling.y < choice.y && choice.y < details.y);
+    for rate in PollingRate::ALL {
+        let center = text_center(&before, rate.label()).expect(rate.label());
+        let fill = if rate == PollingRate::Hz1000 {
+            p.secondary
+        } else {
+            p.surface_container_highest
+        };
+        assert!(before.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(segment) if segment.fill == fill
+                && segment.rect.center().distance(center) <= 1.0
+        )));
+    }
+    let after = click(&mut app, toggle);
+    assert_eq!(app.performance_draft.sleep_timer, SleepTimer::from_steps(0));
+    assert_eq!(text_center(&after, "Частота опроса"), Some(polling));
+    assert!(text_center(&after, "3 мин").is_none());
+    click(&mut app, egui::pos2(choice.x, delay.y));
+    assert_eq!(app.performance_draft.sleep_timer, SleepTimer::from_steps(0));
+    assert!(jobs.try_recv().is_err(), "editing must not send HID jobs");
+
+    let after = click(&mut app, toggle);
+    assert_eq!(app.performance_draft, PerformanceSettings::default());
+    assert_eq!(text_center(&after, "3 мин"), Some(delay));
+    let selected = click(&mut app, choice);
+    assert_eq!(app.performance_draft.polling_rate, Some(PollingRate::Hz250));
+    assert_eq!(text_center(&selected, "250 Гц"), Some(choice));
 }
 
 #[test]
@@ -195,6 +355,29 @@ fn lighting_readback_updates_the_saved_zone_without_losing_another_draft() {
     assert!(app.lighting_form["side"].edited);
     assert_eq!(app.lighting_form["side"].brightness, 9);
     assert_eq!(app.device.as_ref().unwrap().lighting[0].brightness, 7);
+}
+
+#[test]
+fn rail_brand_is_centered_in_the_top_bar_at_both_widths() {
+    let ctx = egui::Context::default();
+    crate::load_fonts(&ctx);
+    theme::apply(&ctx, Mode::Dark);
+    let p = Palette::dark();
+    let (tx, _jobs) = mpsc::channel();
+    let (_events, rx) = mpsc::channel();
+    let mut app = App::with_channels(&ctx, Mode::Dark, tx, rx);
+    for (width, x) in [(800.0, theme::RAIL_WIDTH / 2.0), (1160.0, 36.0)] {
+        let output = frame(&ctx, width, vec![], &mut app);
+        let mark = output.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Rect(mark)
+                if mark.fill == p.primary_container && mark.rect.size() == Vec2::splat(40.0) =>
+            {
+                Some(mark.rect.center())
+            }
+            _ => None,
+        });
+        assert_eq!(mark, Some(egui::pos2(x, theme::APP_BAR_HEIGHT / 2.0)));
+    }
 }
 
 #[test]
@@ -347,6 +530,7 @@ fn disclosure_hover_follows_the_card_and_the_full_header_is_clickable() {
                         &mut open,
                         |ui| {
                             ui.label("Body");
+                            ui.add_space(120.0);
                         },
                     );
                 });
@@ -385,11 +569,28 @@ fn disclosure_hover_follows_the_card_and_the_full_header_is_clickable() {
         modifiers: egui::Modifiers::NONE,
     };
     draw(0.04, vec![click(true)]);
-    draw(0.06, vec![click(false)]);
-    let midway = card_rect(&draw(0.20, vec![])).0;
+    let first_open = draw(0.06, vec![click(false)]);
+    assert_eq!(card_rect(&first_open).0, closed);
+    let open_in_progress = draw(0.20, vec![]);
+    let midway = card_rect(&open_in_progress).0;
     let expanded = draw(0.60, vec![]);
     let full = card_rect(&expanded).0;
     assert!(closed.height() < midway.height() && midway.height() < full.height());
+    let edge = open_in_progress
+        .shapes
+        .iter()
+        .find_map(|item| match &item.shape {
+            egui::Shape::Mesh(mesh)
+                if mesh.vertices.len() == 4
+                    && mesh.vertices[0].color == Color32::TRANSPARENT
+                    && mesh.vertices[2].color == p.surface =>
+            {
+                Some(mesh.vertices[2].pos.y)
+            }
+            _ => None,
+        })
+        .expect("soft edge inside the animated card");
+    assert!((edge - (midway.bottom() - SPACE_16)).abs() < 0.1);
     assert!(expanded
         .shapes
         .iter()
@@ -398,11 +599,90 @@ fn disclosure_hover_follows_the_card_and_the_full_header_is_clickable() {
             && shape.rect == closed && shape.rounding.nw == theme::RADIUS_XL
             && shape.rounding.sw == 0.0)));
     draw(0.62, vec![click(true)]);
-    draw(0.64, vec![click(false)]);
+    assert_eq!(card_rect(&draw(0.64, vec![click(false)])).0, full);
     let midway = card_rect(&draw(0.78, vec![])).0;
     assert!(closed.height() < midway.height() && midway.height() < full.height());
     assert_eq!(card_rect(&draw(1.20, vec![])).0, closed);
     assert!(!open);
+}
+
+#[test]
+fn closing_a_scrolled_disclosure_keeps_its_header_in_place_until_the_body_is_closed() {
+    i18n::set(i18n::Lang::Ru);
+    let ctx = egui::Context::default();
+    crate::load_fonts(&ctx);
+    theme::apply(&ctx, Mode::Dark);
+    let (tx, _jobs) = mpsc::channel();
+    let (_events, rx) = mpsc::channel();
+    let mut app = App::with_channels(&ctx, Mode::Dark, tx, rx);
+    app.update_device(snapshot(Family::By));
+    app.advanced_open = true;
+    let mut draw = |time, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(800.0, 1040.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                app.show(ctx);
+            },
+        )
+    };
+    let header = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Расширенные настройки" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("advanced settings header")
+    };
+    let start = header(&draw(0.0, vec![]));
+    draw(
+        0.02,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(650.0, 700.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -1600.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for step in 2..40 {
+        draw(step as f64 * 0.02, vec![]);
+    }
+    let pos = header(&draw(0.80, vec![]));
+    assert!(pos.y > theme::APP_BAR_HEIGHT && pos.y < start.y - 200.0);
+    draw(0.81, vec![egui::Event::PointerMoved(pos)]);
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    draw(0.82, vec![click(true)]);
+    draw(0.84, vec![click(false)]);
+    for time in [0.88, 0.92, 0.96, 1.00, 1.04, 1.08] {
+        assert!((header(&draw(time, vec![])).y - pos.y).abs() <= 1.0);
+    }
+    let settling = header(&draw(1.21, vec![])).y;
+    let settling_later = header(&draw(1.28, vec![])).y;
+    draw(1.35, vec![]);
+    let finished = header(&draw(1.36, vec![])).y;
+    assert!(
+        pos.y - 1.0 <= settling && settling < settling_later && settling_later < finished,
+        "header y: {} -> {settling} -> {settling_later} -> {finished}",
+        pos.y
+    );
 }
 
 #[test]
@@ -822,4 +1102,123 @@ fn english_ui_shows_no_russian_text_and_still_fits() {
         .filter(|text| !text.starts_with("Кл. ") && !["Работа", "Игры"].contains(&text.as_str()))
         .collect();
     assert!(russian.is_empty(), "untranslated: {russian:?}");
+}
+
+#[test]
+fn connected_group_labels_do_not_move_during_selection_or_reduced_motion() {
+    let ctx = egui::Context::default();
+    crate::load_fonts(&ctx);
+    let p = Palette::for_mode(Mode::Light);
+    theme::apply(&ctx, Mode::Light);
+    let draw = |time: f64, selected: usize| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(420.0, 120.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    m3::connected_group(
+                        ui,
+                        &p,
+                        &["Main", "Side"],
+                        selected,
+                        m3::GroupSelection::Checkmark,
+                    );
+                });
+            },
+        )
+    };
+    let positions = |out: &egui::FullOutput| {
+        ["Main", "Side"].map(|label| {
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos),
+                    _ => None,
+                })
+                .expect(label)
+        })
+    };
+    let before = positions(&draw(0.0, 0));
+    let intermediate = positions(&draw(0.04, 1));
+    let settled = positions(&draw(0.60, 1));
+    assert_eq!(before, intermediate);
+    assert_eq!(before, settled);
+
+    ctx.style_mut(|style| style.animation_time = 0.0);
+    let reduced_before = positions(&draw(1.0, 0));
+    let reduced_after = positions(&draw(1.04, 1));
+    assert_eq!(reduced_before, reduced_after);
+}
+
+#[test]
+fn filter_chip_label_does_not_move_during_selection_press_or_reduced_motion() {
+    let ctx = egui::Context::default();
+    crate::load_fonts(&ctx);
+    let p = Palette::for_mode(Mode::Light);
+    theme::apply(&ctx, Mode::Light);
+    let draw = |time: f64, selected: bool, events: Vec<egui::Event>| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(280.0, 100.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    m3::filter_chip(ui, &p, "Static", selected, 220.0);
+                });
+            },
+        )
+    };
+    let label = |out: &egui::FullOutput| {
+        out.shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Static" => {
+                    Some((text.pos, text.pos + text.galley.rect.center().to_vec2()))
+                }
+                _ => None,
+            })
+            .expect("chip label")
+    };
+    let initial = draw(0.0, false, vec![]);
+    let (before, center) = label(&initial);
+    assert!(initial.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Rect(chip) if chip.rect.width() >= 219.0
+            && chip.rect.center().distance(center) <= 1.0
+    )));
+    let press = |pressed| egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let pressed = label(&draw(
+        0.02,
+        false,
+        vec![egui::Event::PointerMoved(center), press(true)],
+    ))
+    .0;
+    assert_eq!(before, pressed, "press shape animation must not move the label");
+    draw(0.04, false, vec![press(false)]);
+
+    let intermediate = label(&draw(0.08, true, vec![])).0;
+    let settled = label(&draw(0.60, true, vec![])).0;
+    assert_eq!(before, intermediate);
+    assert_eq!(before, settled);
+
+    ctx.style_mut(|style| style.animation_time = 0.0);
+    let reduced_before = label(&draw(1.0, false, vec![])).0;
+    let reduced_after = label(&draw(1.04, true, vec![])).0;
+    assert_eq!(reduced_before, reduced_after);
 }

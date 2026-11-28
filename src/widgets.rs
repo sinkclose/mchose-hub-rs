@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use crate::theme::{
     self, Palette, Type, DISABLED_CONTAINER, DISABLED_CONTENT, RADIUS_FULL, RADIUS_MD, RADIUS_SM,
-    RADIUS_XS, SPACE_12, SPACE_16, SPACE_24, SPACE_4, SPACE_8,
+    RADIUS_XS, SPACE_12, SPACE_16, SPACE_24, SPACE_32, SPACE_4, SPACE_8,
 };
 
 /// Interpolates in premultiplied space so translucent colours blend correctly.
@@ -69,16 +69,13 @@ fn layer_alpha(resp: &Response, hovered: bool, pressed: bool) -> f32 {
     } else {
         0.0
     };
-    let alpha = resp.ctx.animate_value_with_time(
+    theme::spring(
+        &resp.ctx,
         resp.id.with("state-layer"),
         target,
-        theme::motion_duration(&resp.ctx, theme::MOTION_STATE),
-    );
-    if alpha < 0.002 && target == 0.0 {
-        0.0
-    } else {
-        alpha
-    }
+        theme::SPRING_FAST_EFFECTS,
+    )
+    .clamp(0.0, theme::PRESSED)
 }
 
 /// Eased 0..=1 progress of a boolean state.
@@ -121,8 +118,7 @@ pub enum ButtonKind {
 
 /// Common buttons: 40 dp tall, fully rounded, label-large text,
 /// 24 dp side padding (16 dp on the icon side, 12 dp for text buttons).
-/// The layout box is the visible container; the 48 dp touch target extends
-/// 4 dp above and below it without taking up space.
+/// The visible container is centred in a stable, non-overlapping 48 dp target.
 pub fn button_icon(
     ui: &mut Ui,
     p: &Palette,
@@ -163,24 +159,31 @@ pub fn button_icon(
         Sense::hover()
     };
     ui.skip_ahead_auto_ids(1);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
-    let resp = pointer(
-        ui.interact(rect.expand2(Vec2::new(0.0, SPACE_4)), id, sense),
-        enabled,
-    );
+    let (target, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+    let rect = Rect::from_center_size(target.center(), Vec2::new(width, 40.0));
+    let resp = pointer(ui.interact(target, id, sense), enabled);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     if !ui.is_rect_visible(rect) {
         return resp;
     }
+    let press = theme::spring(
+        ui.ctx(),
+        id.with("press-shape"),
+        if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+        theme::SPRING_FAST_SPATIAL,
+    )
+    .clamp(0.0, 1.0);
+    let corner = 20.0 - 8.0 * press;
+    let rounding = Rounding::same(corner);
     let painter = ui.painter();
-    painter.rect_filled(rect, RADIUS_FULL, bg);
+    painter.rect_filled(rect, rounding, bg);
     if let Some(color) = stroke {
-        painter.rect_stroke(rect.shrink(1.0), RADIUS_FULL, Stroke::new(1.0_f32, color));
+        painter.rect_stroke(rect.shrink(1.0), rounding, Stroke::new(1.0_f32, color));
     }
     if enabled {
-        state_layer(painter, rect, RADIUS_FULL, fg, &resp);
+        state_layer(painter, rect, rounding, fg, &resp);
     }
-    focus_ring(painter, p, rect, rect.height() / 2.0, &resp);
+    focus_ring(painter, p, rect, corner, &resp);
     let mut x = rect.left() + lead;
     if let Some(icon) = icon {
         paint_icon(
@@ -264,7 +267,7 @@ pub fn card_frame(p: &Palette, variant: CardVariant) -> Frame {
         .inner_margin(Margin::same(SPACE_16));
     match variant {
         CardVariant::Outlined => frame.fill(p.surface),
-        CardVariant::Filled => frame.fill(p.surface_container_high),
+        CardVariant::Filled => frame.fill(p.surface_container_low),
         CardVariant::Elevated => frame
             .fill(p.surface_container_low)
             .shadow(theme::elevation(1)),
@@ -275,12 +278,12 @@ pub fn card_frame(p: &Palette, variant: CardVariant) -> Frame {
 pub fn card_fill(p: &Palette, variant: CardVariant) -> Color32 {
     match variant {
         CardVariant::Outlined => p.surface,
-        CardVariant::Filled => p.surface_container_high,
+        CardVariant::Filled => p.surface_container_low,
         CardVariant::Elevated => p.surface_container_low,
     }
 }
 
-/// A full-width M3 card with 16 dp padding and 12 dp corners.
+/// A full-width M3 card with 16 dp padding and extra-large 28 dp corners.
 pub fn card<R>(
     ui: &mut Ui,
     p: &Palette,
@@ -304,7 +307,7 @@ pub fn card_min_height<R>(
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_min_height((height - chrome).max(0.0));
-        ui.spacing_mut().item_spacing = Vec2::splat(SPACE_8);
+        ui.spacing_mut().item_spacing = Vec2::splat(SPACE_12);
         add(ui)
     });
     if variant == CardVariant::Outlined {
@@ -343,7 +346,7 @@ pub fn card_header(
     trailing(&mut end);
     let has_action = end.min_rect().width() > 0.0;
     let text_width = end.available_width();
-    let title = layout_wrapped(ui, title, Type::TitleMedium, p.on_surface, text_width);
+    let title = layout_wrapped(ui, title, Type::TitleLarge, p.on_surface, text_width);
     let body = supporting
         .map(|text| layout_wrapped(ui, text, Type::BodyMedium, p.on_surface_variant, text_width));
     let title_height = title.size().y;
@@ -523,15 +526,15 @@ pub fn empty_state(
     card(ui, p, CardVariant::Outlined, |ui| {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = SPACE_8;
-            ui.add_space(SPACE_16);
+            ui.add_space(SPACE_32);
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
             ui.painter()
-                .rect_filled(rect, theme::RADIUS_XL, p.tertiary_container);
+                .rect_filled(rect, theme::RADIUS_XL, p.secondary_container);
             paint_icon(
                 ui.painter(),
                 rect.shrink(20.0),
                 icon,
-                p.on_tertiary_container,
+                p.on_secondary_container,
             );
             ui.add_space(SPACE_8);
             ui.label(theme::text(
@@ -546,9 +549,9 @@ pub fn empty_state(
             );
             if let Some(action) = action {
                 ui.add_space(SPACE_8);
-                clicked = tonal(ui, p, action, true).clicked();
+                clicked = filled(ui, p, action, true).clicked();
             }
-            ui.add_space(SPACE_16);
+            ui.add_space(SPACE_32);
         });
     });
     clicked
@@ -594,11 +597,12 @@ pub fn chip(
     resp
 }
 
-/// Selectable filter chip: 40 dp tall, a check mark slides in when selected.
+/// Selectable filter chip with a centered label and a tonal selection fill.
 pub fn filter_chip(ui: &mut Ui, p: &Palette, label: &str, selected: bool, width: f32) -> Response {
     let enabled = ui.is_enabled();
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 40.0), sense);
+    let (target_rect, resp) = ui.allocate_exact_size(Vec2::new(width, 48.0), sense);
+    let rect = Rect::from_center_size(target_rect.center(), Vec2::new(width, 40.0));
     let resp = pointer(resp, enabled);
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, label)
@@ -608,34 +612,24 @@ pub fn filter_chip(ui: &mut Ui, p: &Palette, label: &str, selected: bool, width:
     let fg = lerp_color(p.on_surface_variant, p.on_secondary_container, t);
     let fg = if enabled { fg } else { disabled(p.on_surface) };
     let outline = lerp_color(p.outline_variant, Color32::TRANSPARENT, t);
+    let pressed = theme::spring(
+        ui.ctx(),
+        resp.id.with("press-shape"),
+        if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+        theme::SPRING_FAST_SPATIAL,
+    )
+    .clamp(0.0, 1.0);
+    let corner = RADIUS_SM - 4.0 * pressed;
     let painter = ui.painter();
-    painter.rect_filled(rect, RADIUS_SM, fill);
-    painter.rect_stroke(rect.shrink(0.5), RADIUS_SM, Stroke::new(1.0_f32, outline));
+    painter.rect_filled(rect, corner, fill);
+    painter.rect_stroke(rect.shrink(0.5), corner, Stroke::new(1.0_f32, outline));
     if enabled {
-        state_layer(painter, rect, RADIUS_SM, fg, &resp);
+        state_layer(painter, rect, corner, fg, &resp);
     }
-    focus_ring(painter, p, rect, RADIUS_SM, &resp);
-    let icon_w = (18.0 + SPACE_8) * t;
-    let galley = layout_line(ui, label, Type::LabelLarge, fg, width - SPACE_16 - icon_w);
+    focus_ring(painter, p, rect, corner, &resp);
+    let galley = layout_line(ui, label, Type::LabelLarge, fg, width - SPACE_16);
     let elided = galley.elided;
-    let start = rect.center().x - (galley.size().x + icon_w) / 2.0;
-    let painter = ui.painter();
-    if t > 0.0 {
-        paint_icon(
-            painter,
-            Rect::from_min_size(
-                Pos2::new(start, rect.center().y - 9.0),
-                Vec2::splat(18.0),
-            ),
-            Icon::Check,
-            fg.gamma_multiply(t),
-        );
-    }
-    painter.galley(
-        Pos2::new(start + icon_w, rect.center().y - galley.size().y / 2.0),
-        galley,
-        fg,
-    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
     if elided {
         resp.on_hover_text(crate::i18n::tr(label))
     } else {
@@ -647,7 +641,20 @@ pub fn filter_chip(ui: &mut Ui, p: &Palette, label: &str, selected: bool, width:
 
 /// Paints an M3 switch (52 × 32 track) into `rect`.
 fn paint_switch(ui: &Ui, p: &Palette, rect: Rect, value: bool, resp: &Response, enabled: bool) {
-    let t = ui.ctx().animate_bool_with_time(resp.id, value, 0.15);
+    let geometry = theme::spring(
+        ui.ctx(),
+        resp.id.with("geometry"),
+        if value { 1.0 } else { 0.0 },
+        theme::SPRING_DEFAULT_SPATIAL,
+    )
+    .clamp(0.0, 1.0);
+    let t = theme::spring(
+        ui.ctx(),
+        resp.id.with("colour"),
+        if value { 1.0 } else { 0.0 },
+        theme::SPRING_FAST_EFFECTS,
+    )
+    .clamp(0.0, 1.0);
     let painter = ui.painter();
     let (track_on, track_off, thumb_on, thumb_off, outline, icon) = if enabled {
         (
@@ -678,16 +685,18 @@ fn paint_switch(ui: &Ui, p: &Palette, rect: Rect, value: bool, resp: &Response, 
         );
     }
     let center = Pos2::new(
-        rect.left() + 16.0 + (rect.width() - 32.0) * t,
+        rect.left() + 16.0 + (rect.width() - 32.0) * geometry,
         rect.center().y,
     );
     let pressed = resp.is_pointer_button_down_on() && enabled;
-    let grown = ui.ctx().animate_value_with_time(
+    let grown = theme::spring(
+        ui.ctx(),
         resp.id.with("thumb-size"),
         if pressed { 1.0 } else { 0.0 },
-        theme::motion_duration(ui.ctx(), theme::MOTION_STATE),
-    );
-    let radius = (8.0 + 4.0 * t) + (14.0 - (8.0 + 4.0 * t)) * grown;
+        theme::SPRING_FAST_SPATIAL,
+    )
+    .clamp(0.0, 1.0);
+    let radius = (8.0 + 4.0 * geometry) + (14.0 - (8.0 + 4.0 * geometry)) * grown;
     if enabled {
         let alpha = layer_alpha(resp, resp.hovered(), pressed);
         if alpha > 0.0 {
@@ -705,12 +714,12 @@ fn paint_switch(ui: &Ui, p: &Palette, rect: Rect, value: bool, resp: &Response, 
         hover * (1.0 - t),
     );
     painter.circle_filled(center, radius, thumb);
-    if t > 0.5 {
+    if geometry > 0.5 {
         paint_icon(
             painter,
             Rect::from_center_size(center, Vec2::splat(16.0)),
             Icon::Check,
-            icon.gamma_multiply((t - 0.5) * 2.0),
+            icon.gamma_multiply(((geometry - 0.5) * 2.0).clamp(0.0, 1.0)),
         );
     }
     if resp.has_focus() {
@@ -783,29 +792,87 @@ pub fn switch_row(
     resp
 }
 
+/// A two-line settings label with a trailing control, stacked on narrow rows.
+pub fn setting_control<R>(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    supporting: &str,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    const CONTROL_WIDTH: f32 = 320.0;
+    let width = ui.available_width();
+    let stacked = width < CONTROL_WIDTH + SPACE_24 + 224.0;
+    let label_width = if stacked { width } else { width - CONTROL_WIDTH - SPACE_24 };
+    let title = layout_wrapped(ui, title, Type::BodyLarge, p.on_surface, label_width);
+    let supporting =
+        layout_wrapped(ui, supporting, Type::BodyMedium, p.on_surface_variant, label_width);
+    let supporting_y = title.size().y + SPACE_2;
+    let text_height = supporting_y + supporting.size().y;
+    let label = |ui: &mut Ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(label_width, text_height), Sense::hover());
+        ui.painter().galley(rect.min, title, p.on_surface);
+        ui.painter().galley(
+            rect.min + Vec2::new(0.0, supporting_y),
+            supporting,
+            p.on_surface_variant,
+        );
+    };
+    if stacked {
+        ui.spacing_mut().item_spacing.y = SPACE_4;
+        label(ui);
+        control(ui)
+    } else {
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, text_height.max(48.0)),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_24;
+                label(ui);
+                control(ui)
+            },
+        )
+        .inner
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum GroupSelection {
+    Checkmark,
+    Highlight,
+}
+
 /// Expressive connected button group: 48 dp targets with a 4 dp seam.
 pub fn connected_group(
     ui: &mut Ui,
     p: &Palette,
     labels: &[&str],
     selected: usize,
+    selection: GroupSelection,
 ) -> Option<usize> {
     if labels.is_empty() {
         return None;
     }
     let enabled = ui.is_enabled();
-    let natural = labels
+    let max_label = labels
         .iter()
         .map(|label| layout(ui, label, Type::LabelLarge, p.on_surface).size().x)
-        .fold(0.0, f32::max)
-        + 18.0
-        + SPACE_8
-        + SPACE_12 * 2.0;
+        .fold(0.0, f32::max);
+    let mark_width = match selection {
+        GroupSelection::Checkmark => 18.0 + SPACE_8,
+        GroupSelection::Highlight => 0.0,
+    };
+    let natural = max_label + mark_width + SPACE_12 * 2.0;
     let gaps = SPACE_4 * (labels.len() - 1) as f32;
     let width = (natural * labels.len() as f32 + gaps)
         .max(ui.available_width().min(560.0))
         .min(ui.available_width());
-    let seg = (width - gaps) / labels.len() as f32;
+    let seg = ((width - gaps) / labels.len() as f32).max(1.0);
+    let reserve = if max_label <= seg - SPACE_16 - mark_width {
+        mark_width
+    } else {
+        0.0
+    };
     let (rect, target) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
     let mut clicked = None;
     let last = labels.len() - 1;
@@ -814,17 +881,23 @@ pub fn connected_group(
             Pos2::new(rect.left() + (seg + SPACE_4) * index as f32, rect.top()),
             Vec2::new(seg, rect.height()),
         );
-        let r = rect.height() / 2.0;
+        let r = 24.0;
         let is_selected = index == selected;
         let id = target.id.with(index);
-        let t = ui.ctx().animate_bool_with_time(id, is_selected, 0.18);
-        let inner = RADIUS_XS + (r - RADIUS_XS) * t;
-        let rounding = Rounding {
-            nw: if index == 0 { r } else { inner },
-            sw: if index == 0 { r } else { inner },
-            ne: if index == last { r } else { inner },
-            se: if index == last { r } else { inner },
-        };
+        let spatial = theme::spring(
+            ui.ctx(),
+            id.with("selection-geometry"),
+            if is_selected { 1.0 } else { 0.0 },
+            theme::SPRING_DEFAULT_SPATIAL,
+        )
+        .clamp(0.0, 1.0);
+        let colour = theme::spring(
+            ui.ctx(),
+            id.with("selection-colour"),
+            if is_selected { 1.0 } else { 0.0 },
+            theme::SPRING_FAST_EFFECTS,
+        )
+        .clamp(0.0, 1.0);
         let sense = if enabled {
             Sense::click()
         } else {
@@ -842,11 +915,25 @@ pub fn connected_group(
         if resp.clicked() && !is_selected {
             clicked = Some(index);
         }
+        let press = theme::spring(
+            ui.ctx(),
+            id.with("press-shape"),
+            if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+            theme::SPRING_FAST_SPATIAL,
+        )
+        .clamp(0.0, 1.0);
+        let inner = (RADIUS_XS + (r - RADIUS_XS) * spatial - 4.0 * press).max(RADIUS_XS);
+        let rounding = Rounding {
+            nw: if index == 0 { r } else { inner },
+            sw: if index == 0 { r } else { inner },
+            ne: if index == last { r } else { inner },
+            se: if index == last { r } else { inner },
+        };
         let painter = ui.painter();
         let (fg, fill) = if enabled {
             (
-                lerp_color(p.on_surface, p.on_secondary, t),
-                lerp_color(p.surface_container_highest, p.secondary, t),
+                lerp_color(p.on_surface, p.on_secondary, colour),
+                lerp_color(p.surface_container_highest, p.secondary, colour),
             )
         } else {
             (
@@ -865,13 +952,12 @@ pub fn connected_group(
                 Stroke::new(3.0_f32, p.secondary),
             );
         }
-        let icon_w = (18.0 + SPACE_8) * t;
-        let galley = layout_line(ui, label, Type::LabelLarge, fg, seg - SPACE_16 - icon_w);
+        let galley = layout_line(ui, label, Type::LabelLarge, fg, seg - SPACE_16 - reserve);
         if galley.elided {
             resp.clone().on_hover_text(crate::i18n::tr(*label));
         }
-        let start = seg_rect.center().x - (galley.size().x + icon_w) / 2.0;
-        if t > 0.0 {
+        let start = seg_rect.center().x - (galley.size().x + reserve) / 2.0;
+        if reserve > 0.0 && colour > 0.0 {
             paint_icon(
                 painter,
                 Rect::from_min_size(
@@ -879,11 +965,11 @@ pub fn connected_group(
                     Vec2::splat(18.0),
                 ),
                 Icon::Check,
-                fg.gamma_multiply(t),
+                fg.gamma_multiply(colour),
             );
         }
         painter.galley(
-            Pos2::new(start + icon_w, seg_rect.center().y - galley.size().y / 2.0),
+            Pos2::new(start + reserve, seg_rect.center().y - galley.size().y / 2.0),
             galley,
             fg,
         );
@@ -895,18 +981,24 @@ pub fn connected_group(
 
 pub fn indeterminate_progress(ui: &mut Ui, p: &Palette, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
-    let phase = ui.input(|input| (input.time * 0.8).fract() as f32);
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, p.secondary_container);
     let seg = width * 0.3;
-    let left = rect.left() - seg + phase * (width + seg);
+    let left = if ui.ctx().style().animation_time == 0.0 {
+        rect.center().x - seg / 2.0
+    } else {
+        let phase = ui.input(|input| (input.time * 0.8).fract() as f32);
+        rect.left() - seg + phase * (width + seg)
+    };
     painter.rect_filled(
         Rect::from_min_size(Pos2::new(left, rect.top()), Vec2::new(seg, 4.0)),
         2.0,
         p.primary,
     );
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(16));
+    if ui.ctx().style().animation_time != 0.0 {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
 }
 
 // ---------------------------------------------------------------- navigation
@@ -925,9 +1017,20 @@ fn nav_item(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
     });
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(resp.id.with("indicator"), selected, 0.2);
+    let spatial = theme::spring(
+        ui.ctx(),
+        resp.id.with("indicator-geometry"),
+        if selected { 1.0 } else { 0.0 },
+        theme::SPRING_DEFAULT_SPATIAL,
+    )
+    .clamp(0.0, 1.0);
+    let colour = theme::spring(
+        ui.ctx(),
+        resp.id.with("indicator-colour"),
+        if selected { 1.0 } else { 0.0 },
+        theme::SPRING_FAST_EFFECTS,
+    )
+    .clamp(0.0, 1.0);
     let indicator_w = if bar { 64.0 } else { 56.0 };
     let center = Pos2::new(
         rect.center().x,
@@ -935,14 +1038,14 @@ fn nav_item(
     );
     let full = Rect::from_center_size(center, Vec2::new(indicator_w, 32.0));
     let painter = ui.painter();
-    if t > 0.0 {
+    if spatial > 0.0 {
         painter.rect_filled(
-            Rect::from_center_size(center, Vec2::new(indicator_w * (0.5 + 0.5 * t), 32.0)),
+            Rect::from_center_size(center, Vec2::new(indicator_w * (0.5 + 0.5 * spatial), 32.0)),
             RADIUS_FULL,
-            p.secondary_container.gamma_multiply(t),
+            p.secondary_container.gamma_multiply(colour),
         );
     }
-    let icon_color = lerp_color(p.on_surface_variant, p.on_secondary_container, t);
+    let icon_color = lerp_color(p.on_surface_variant, p.on_secondary_container, colour);
     state_layer(painter, full, RADIUS_FULL, p.on_surface, &resp);
     focus_ring(painter, p, full, 16.0, &resp);
     paint_icon(
@@ -956,14 +1059,14 @@ fn nav_item(
         Align2::CENTER_TOP,
         crate::i18n::tr(label),
         Type::LabelMedium.font(),
-        lerp_color(p.on_surface_variant, p.secondary, t),
+        lerp_color(p.on_surface_variant, p.on_surface, colour),
     );
     resp
 }
 
-/// Navigation rail destination (80 dp wide, 56 dp indicator + label).
+/// Navigation rail destination (80 dp wide, 64 dp tall).
 pub fn rail_item(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, selected: bool) -> Response {
-    nav_item(ui, p, icon, label, selected, Vec2::new(80.0, 56.0), false)
+    nav_item(ui, p, icon, label, selected, Vec2::new(80.0, 64.0), false)
 }
 
 pub fn expanded_rail_item(
@@ -979,12 +1082,34 @@ pub fn expanded_rail_item(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
     });
-    let t = ui.ctx().animate_bool_with_time(resp.id, selected, 0.18);
+    let spatial = theme::spring(
+        ui.ctx(),
+        resp.id.with("indicator-geometry"),
+        if selected { 1.0 } else { 0.0 },
+        theme::SPRING_DEFAULT_SPATIAL,
+    )
+    .clamp(0.0, 1.0);
+    let colour = theme::spring(
+        ui.ctx(),
+        resp.id.with("indicator-colour"),
+        if selected { 1.0 } else { 0.0 },
+        theme::SPRING_FAST_EFFECTS,
+    )
+    .clamp(0.0, 1.0);
     let painter = ui.painter();
-    if t > 0.0 {
-        painter.rect_filled(rect, RADIUS_FULL, p.secondary_container.gamma_multiply(t));
+    if spatial > 0.0 {
+        let inset = SPACE_8 * (1.0 - spatial);
+        let selected_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + inset, rect.top()),
+            Pos2::new(rect.right() - inset, rect.bottom()),
+        );
+        painter.rect_filled(
+            selected_rect,
+            RADIUS_FULL,
+            p.secondary_container.gamma_multiply(colour),
+        );
     }
-    let ink = lerp_color(p.on_surface_variant, p.on_secondary_container, t);
+    let ink = lerp_color(p.on_surface_variant, p.on_secondary_container, colour);
     state_layer(painter, rect, RADIUS_FULL, ink, &resp);
     focus_ring(painter, p, rect, 28.0, &resp);
     paint_icon(
@@ -1122,6 +1247,9 @@ pub struct Slider<'a> {
     icon: Option<Icon>,
     anchor: Option<u32>,
     stops: Option<bool>,
+    value_text: Option<fn(u32) -> String>,
+    inline_value_width: Option<f32>,
+    enabled: bool,
 }
 
 impl<'a> Slider<'a> {
@@ -1142,6 +1270,9 @@ impl<'a> Slider<'a> {
             icon: None,
             anchor: None,
             stops: None,
+            value_text: None,
+            inline_value_width: None,
+            enabled: true,
         }
     }
 
@@ -1166,14 +1297,33 @@ impl<'a> Slider<'a> {
         self
     }
 
+    pub fn value_text(mut self, format: fn(u32) -> String) -> Self {
+        self.value_text = Some(format);
+        self
+    }
+
+    /// Show the setting label externally and reserve a stable trailing value slot.
+    pub fn inline_value(mut self, width: f32) -> Self {
+        self.inline_value_width = Some(width);
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
     pub fn show(self, ui: &mut Ui, p: &Palette) -> Response {
-        let enabled = ui.is_enabled();
+        let value_text = |value| {
+            self.value_text.map_or_else(|| format!("{value}{}", self.suffix), |format| format(value))
+        };
+        let enabled = self.enabled && ui.is_enabled();
         let min = self.min;
         let max = self.max.max(min);
         let steps = max - min;
         let span = steps.max(1) as f32;
         let control_h = self.size.handle_height().max(48.0);
-        let header_h = if self.label.is_empty() {
+        let header_h = if self.label.is_empty() || self.inline_value_width.is_some() {
             0.0
         } else {
             22.0 + SPACE_4
@@ -1184,10 +1334,13 @@ impl<'a> Slider<'a> {
         ui.skip_ahead_auto_ids(1);
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), total_h), Sense::hover());
-        let control_rect = Rect::from_min_max(
+        let mut control_rect = Rect::from_min_max(
             Pos2::new(rect.left(), rect.bottom() - control_h),
             rect.max,
         );
+        if let Some(width) = self.inline_value_width {
+            control_rect.max.x -= (width + SPACE_8).min((rect.width() - 48.0).max(0.0));
+        }
         let sense = if enabled {
             Sense::click_and_drag()
         } else {
@@ -1322,7 +1475,15 @@ impl<'a> Slider<'a> {
         let stop_color = lerp_color(disabled(p.on_surface), p.primary, enabled_t);
 
         let painter = ui.painter();
-        if !self.label.is_empty() {
+        if self.inline_value_width.is_some() {
+            painter.text(
+                rect.right_center(),
+                Align2::RIGHT_CENTER,
+                value_text(current),
+                Type::LabelLarge.font(),
+                fg_variant,
+            );
+        } else if header_h > 0.0 {
             painter.text(
                 rect.left_top() + Vec2::new(0.0, SPACE_2),
                 Align2::LEFT_TOP,
@@ -1333,7 +1494,7 @@ impl<'a> Slider<'a> {
             painter.text(
                 rect.right_top() + Vec2::new(0.0, SPACE_2),
                 Align2::RIGHT_TOP,
-                format!("{current}{}", self.suffix),
+                value_text(current),
                 Type::LabelLarge.font(),
                 fg_variant,
             );
@@ -1532,7 +1693,7 @@ impl<'a> Slider<'a> {
         )
         .clamp(0.0, 1.0);
         if bubble_alpha > 0.01 {
-            let text = format!("{current}{}", self.suffix);
+            let text = value_text(current);
             let galley = layout(ui, &text, Type::LabelLarge, p.inverse_on_surface);
             let base = Vec2::new((galley.size().x + SPACE_24).max(48.0), 44.0);
             let scale = (0.75 + 0.25 * bubble_scale).max(0.5);
@@ -2264,6 +2425,7 @@ fn picker_panel(ui: &mut Ui, p: &Palette, id: egui::Id, rgb: &mut [u8; 3]) -> bo
 // ---------------------------------------------------------------- misc
 
 /// An outlined card whose header shares its outer silhouette and hit area.
+/// Returns whether the card is currently collapsing.
 pub fn disclosure_card(
     ui: &mut Ui,
     p: &Palette,
@@ -2271,13 +2433,13 @@ pub fn disclosure_card(
     supporting: &str,
     open: &mut bool,
     body: impl FnOnce(&mut Ui),
-) {
+) -> bool {
     let shown = card_frame(p, CardVariant::Outlined)
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (header, progress) = expand_header(ui, p, title, supporting, open);
-            reveal(ui, header.id.with("body"), *open, progress, |ui| {
+            reveal(ui, header.id.with("body"), *open, progress, Some(p.surface), |ui| {
                 Frame::none()
                     .inner_margin(Margin {
                         left: SPACE_16,
@@ -2291,41 +2453,82 @@ pub fn disclosure_card(
                         body(ui);
                     });
             });
+            !*open && progress > 0.0
         });
     card_outline(ui, p, shown.response.rect);
+    shown.inner
 }
 
 /// Lay out the complete body, but reserve and paint only the animated slice.
-pub fn reveal(ui: &mut Ui, id: egui::Id, open: bool, progress: f32, body: impl FnOnce(&mut Ui)) {
+pub fn reveal(
+    ui: &mut Ui,
+    id: egui::Id,
+    open: bool,
+    progress: f32,
+    edge_fill: Option<Color32>,
+    body: impl FnOnce(&mut Ui),
+) {
     if !open && progress <= 0.0 {
         return;
     }
     let available = ui.available_rect_before_wrap();
     let height = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
+    // Use the same measurement for clipping and layout, even on the first
+    // frame or when a resize makes the body reflow.
+    let animating = progress < 1.0;
+    let shown_height = height * progress;
+    let edge_y = available.top()
+        + if edge_fill.is_some() {
+            (shown_height - SPACE_16).max(0.0)
+        } else {
+            shown_height
+        };
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(id)
             .max_rect(available)
             .layout(Layout::top_down(Align::Min)),
     );
-    if progress < 1.0 {
-        let clip = child
-            .clip_rect()
-            .intersect(available.with_max_y(available.top() + height * progress));
-        child.set_clip_rect(clip);
-        child.set_opacity((progress * 1.6).min(1.0));
+    if animating {
+        child.shrink_clip_rect(available.with_max_y(edge_y));
+        if edge_fill.is_none() {
+            child.set_opacity((progress * 1.6).min(1.0));
+        }
     }
     body(&mut child);
     let full = child.min_rect();
-    let shown = full.with_max_y(full.top() + full.height() * progress);
-    if !open {
+    let shown = if animating {
+        full.with_max_y(full.top() + shown_height)
+    } else {
+        full
+    };
+    if let Some(fill) = edge_fill.filter(|_| animating) {
+        // Keep the feather inside the animated bottom inset and let it
+        // disappear into the padding as the card reaches its full height.
+        let feather = (height - shown_height).min(SPACE_24);
+        let edge = Rect::from_min_max(
+            Pos2::new(available.left() + SPACE_16, (edge_y - feather).max(available.top())),
+            Pos2::new(available.right() - SPACE_16, edge_y),
+        );
+        if edge.is_positive() && child.is_rect_visible(edge) {
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(edge.left_top(), Color32::TRANSPARENT);
+            mesh.colored_vertex(edge.right_top(), Color32::TRANSPARENT);
+            mesh.colored_vertex(edge.right_bottom(), fill);
+            mesh.colored_vertex(edge.left_bottom(), fill);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            child.painter().add(Shape::mesh(mesh));
+        }
+    }
+    if !open && child.clip_rect().is_positive() {
         child.interact(
             shown.intersect(child.clip_rect()),
             id.with("block"),
             Sense::click_and_drag(),
         );
     }
-    if height != full.height() && progress < 1.0 {
+    if height != full.height() && animating {
         ui.ctx().request_repaint();
     }
     ui.data_mut(|data| data.insert_temp(id, full.height()));
@@ -2363,7 +2566,11 @@ fn expand_header(
         egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, *open, title)
     });
     let painter = ui.painter();
-    let progress = theme::motion_progress(ui.ctx(), resp.id, *open, theme::MOTION_SPATIAL);
+    let target = f32::from(*open);
+    let duration = theme::motion_duration(ui.ctx(), theme::MOTION_DISCLOSURE);
+    let value = ui.ctx().animate_value_with_time(resp.id, target, duration);
+    let t = if duration == 0.0 { target } else { value };
+    let progress = t * t * (3.0 - 2.0 * t);
     let bottom = theme::RADIUS_XL * (1.0 - progress);
     let rounding = Rounding {
         nw: theme::RADIUS_XL,
@@ -2404,14 +2611,15 @@ pub fn keycap(
     color: Option<Color32>,
     selected: bool,
     width: f32,
+    accent_only: bool,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::click_and_drag());
     let resp = pointer(resp, true);
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
     });
     let t = fade(ui, resp.id.with("selected"), selected);
-    let (fill, fg) = match color {
+    let (fill, fg) = match color.filter(|_| !accent_only) {
         Some(color) => {
             let luminance =
                 0.299 * color.r() as f32 + 0.587 * color.g() as f32 + 0.114 * color.b() as f32;
@@ -2431,6 +2639,15 @@ pub fn keycap(
     painter.rect_filled(rect, RADIUS_SM, fill);
     if color.is_some() {
         painter.rect_stroke(rect.shrink(0.5), RADIUS_SM, Stroke::new(1.0_f32, p.outline_variant));
+    }
+    if accent_only {
+        if let Some(accent) = color {
+            let strip = Rect::from_center_size(
+                Pos2::new(rect.center().x, rect.bottom() - 6.0),
+                Vec2::new((rect.width() - 14.0).max(4.0), 3.0),
+            );
+            painter.rect_filled(strip, RADIUS_FULL, accent);
+        }
     }
     state_layer(painter, rect, RADIUS_SM, fg, &resp);
     if t > 0.0 {

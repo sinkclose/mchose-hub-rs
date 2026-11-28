@@ -151,6 +151,7 @@ fn fragments() -> &'static [(&'static str, &'static str)] {
 
 /// Pieces of strings that are built at runtime.
 const FRAGMENTS: &[(&str, &str)] = &[
+    ("мс", "ms"),
     ("Обнаружено: ", "Found: "),
     (", усиление", ", gain"),
     (", гамма (100% без изменений)", ", gamma (100% = unchanged)"),
@@ -201,6 +202,7 @@ const FRAGMENTS: &[(&str, &str)] = &[
         "\nReplug the keyboard or restart your session if access doesn't appear.",
     ),
     ("ошибка записи HID: ", "HID write error: "),
+    ("ошибка чтения HID: ", "HID read error: "),
     (
         "таймаут ответа на команду ",
         "timed out waiting for a response to command ",
@@ -299,7 +301,15 @@ const TABLE: &[(&str, &str)] = &[
     ("Пресет недоступен", "Preset unavailable"),
     ("Не найден", "Not found"),
     ("Расширенные настройки", "Advanced settings"),
-    ("Частота опроса и Ultra Low Latency", "Polling rate and Ultra Low Latency"),
+    ("Сон и скорость отклика", "Sleep and responsiveness"),
+    ("Ревизия донгла", "Receiver revision"),
+    ("Ревизия USB", "USB revision"),
+    ("Таймер сна", "Sleep timer"),
+    ("Только в беспроводном режиме.", "Wireless mode only."),
+    ("Текущее время сна неизвестно.", "The current sleep delay is unknown."),
+    ("Не переходить в сон", "Never sleep"),
+    ("мин", "min"),
+    ("с", "s"),
     (
         "Не удалось считать параметры. Нажмите «Обновить» в верхней панели.",
         "Could not read the settings. Press Refresh in the top bar.",
@@ -310,10 +320,8 @@ const TABLE: &[(&str, &str)] = &[
         "How often the keyboard reports to the computer.",
     ),
     ("Режим минимальной задержки ввода", "Minimum input latency mode"),
-    (
-        "Режим минимальной задержки ввода. Текущее состояние неизвестно.",
-        "Minimum input latency mode. The current state is unknown.",
-    ),
+    ("Сверхнизкая задержка", "Ultra Low Latency"),
+    ("Текущее состояние неизвестно.", "The current state is unknown."),
     ("Применить", "Apply"),
     ("Отменить изменения", "Discard changes"),
     // lighting page
@@ -549,6 +557,7 @@ const TABLE: &[(&str, &str)] = &[
     ("некорректный JSON пресета", "invalid preset JSON"),
     ("не удалось открыть hidraw", "could not open hidraw"),
     ("короткий ответ о модели клавиатуры", "short keyboard model response"),
+    ("неизвестная модель проводной клавиатуры BY", "unknown wired BY keyboard model"),
     ("версия прошивки недоступна через BY", "firmware version is unavailable over BY"),
     ("короткий ответ о заряде от BY", "short battery response from BY"),
     ("некорректный заряд от BY", "invalid battery level from BY"),
@@ -572,6 +581,7 @@ const TABLE: &[(&str, &str)] = &[
         "the previous lighting settings were restored",
     ),
     ("неизвестный формат палитры BY", "unknown BY palette format"),
+    ("клавиатура не сохранила палитру подсветки", "the keyboard did not save the lighting palette"),
     (
         "эффект или зона подсветки BY не поддерживаются",
         "the BY lighting effect or zone is not supported",
@@ -595,10 +605,12 @@ const TABLE: &[(&str, &str)] = &[
     ("не удалось передать правило udev", "could not pass the udev rule on"),
     ("устройство отключено", "device disconnected"),
     (
-        "команда пока не поддерживается для приёмника BY",
-        "this command is not supported for the BY receiver yet",
+        "команда пока не поддерживается для BY",
+        "this command is not supported for BY yet",
     ),
+    ("некорректный ответ HID Feature Report", "invalid HID Feature Report response"),
     ("недопустимая команда записи BY", "invalid BY write command"),
+    ("недопустимый размер блока BY", "invalid BY block size"),
     ("пустой блок BY", "empty BY block"),
     ("нет ответа от устройства", "no response from the device"),
     ("HID-поток чтения остановлен", "the HID read thread stopped"),

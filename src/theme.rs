@@ -54,69 +54,69 @@ pub struct Palette {
 impl Palette {
     pub fn light() -> Self {
         Self {
-            primary: rgb(0x006A60),
+            primary: rgb(0x98471F),
             on_primary: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            primary_container: rgb(0xA6F2E1),
-            on_primary_container: rgb(0x00201C),
-            secondary: rgb(0x48635D),
+            primary_container: rgb(0xFFDBC8),
+            on_primary_container: rgb(0x341100),
+            secondary: rgb(0x70584B),
             on_secondary: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            secondary_container: rgb(0xCDE8E0),
-            on_secondary_container: rgb(0x142D27),
-            tertiary: rgb(0x576400),
-            tertiary_container: rgb(0xE0ED9B),
-            on_tertiary_container: rgb(0x222A00),
+            secondary_container: rgb(0xFCDECE),
+            on_secondary_container: rgb(0x29180F),
+            tertiary: rgb(0x426752),
+            tertiary_container: rgb(0xC5EDD3),
+            on_tertiary_container: rgb(0x0E281C),
             error: Color32::from_rgb(0xB3, 0x26, 0x1E),
             on_error: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             error_container: Color32::from_rgb(0xF9, 0xDE, 0xDC),
             on_error_container: Color32::from_rgb(0x41, 0x0E, 0x0B),
-            surface: rgb(0xF7FAF6),
-            on_surface: rgb(0x171E1B),
-            surface_variant: rgb(0xDEE8E2),
-            on_surface_variant: rgb(0x404C47),
+            surface: rgb(0xFFF8F4),
+            on_surface: rgb(0x231A16),
+            surface_variant: rgb(0xF2DFD5),
+            on_surface_variant: rgb(0x55443B),
             surface_container_lowest: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            surface_container_low: rgb(0xEFF4F0),
-            surface_container: rgb(0xE9EFEB),
-            surface_container_high: rgb(0xE2EAE5),
-            surface_container_highest: rgb(0xDBE5DF),
-            outline: rgb(0x6F7D76),
-            outline_variant: rgb(0xBECBC3),
-            inverse_surface: rgb(0x2C3530),
-            inverse_on_surface: rgb(0xEDF4EF),
-            inverse_primary: rgb(0x89D6C5),
+            surface_container_low: rgb(0xFBF0EA),
+            surface_container: rgb(0xF6EBE5),
+            surface_container_high: rgb(0xF0E5DE),
+            surface_container_highest: rgb(0xEAE0D9),
+            outline: rgb(0x86746A),
+            outline_variant: rgb(0xD8C5BA),
+            inverse_surface: rgb(0x392E29),
+            inverse_on_surface: rgb(0xFFF0E8),
+            inverse_primary: rgb(0xFFB692),
         }
     }
 
     pub fn dark() -> Self {
         Self {
-            primary: rgb(0x89D6C5),
-            on_primary: rgb(0x00382F),
-            primary_container: rgb(0x005047),
-            on_primary_container: rgb(0xA6F2E1),
-            secondary: rgb(0xB1CCC4),
-            on_secondary: rgb(0x233932),
-            secondary_container: rgb(0x354E47),
-            on_secondary_container: rgb(0xCDE8E0),
-            tertiary: rgb(0xC4D180),
-            tertiary_container: rgb(0x414D05),
-            on_tertiary_container: rgb(0xE0ED9B),
+            primary: rgb(0xFFB692),
+            on_primary: rgb(0x552005),
+            primary_container: rgb(0x783511),
+            on_primary_container: rgb(0xFFDBC8),
+            secondary: rgb(0xDFC2B3),
+            on_secondary: rgb(0x3F2C22),
+            secondary_container: rgb(0x574237),
+            on_secondary_container: rgb(0xFCDECE),
+            tertiary: rgb(0xA9D1B8),
+            tertiary_container: rgb(0x2A4E3B),
+            on_tertiary_container: rgb(0xC5EDD3),
             error: Color32::from_rgb(0xF2, 0xB8, 0xB5),
             on_error: Color32::from_rgb(0x60, 0x14, 0x10),
             error_container: Color32::from_rgb(0x8C, 0x1D, 0x18),
             on_error_container: Color32::from_rgb(0xF9, 0xDE, 0xDC),
-            surface: rgb(0x101614),
-            on_surface: rgb(0xE0E9E3),
-            surface_variant: rgb(0x404C47),
-            on_surface_variant: rgb(0xBECBC3),
-            surface_container_lowest: rgb(0x0B110E),
-            surface_container_low: rgb(0x181F1B),
-            surface_container: rgb(0x1D2621),
-            surface_container_high: rgb(0x28322C),
-            surface_container_highest: rgb(0x333E38),
-            outline: rgb(0x89998F),
-            outline_variant: rgb(0x404D46),
-            inverse_surface: rgb(0xE0E9E3),
-            inverse_on_surface: rgb(0x2C3530),
-            inverse_primary: rgb(0x006A60),
+            surface: rgb(0x1B1411),
+            on_surface: rgb(0xF4E5DD),
+            surface_variant: rgb(0x534239),
+            on_surface_variant: rgb(0xDCC8BC),
+            surface_container_lowest: rgb(0x160F0D),
+            surface_container_low: rgb(0x231B17),
+            surface_container: rgb(0x281F1B),
+            surface_container_high: rgb(0x332924),
+            surface_container_highest: rgb(0x3E332D),
+            outline: rgb(0xA69387),
+            outline_variant: rgb(0x55443B),
+            inverse_surface: rgb(0xF4E5DD),
+            inverse_on_surface: rgb(0x392E29),
+            inverse_primary: rgb(0x98471F),
         }
     }
 
@@ -148,6 +148,7 @@ pub enum Type {
     HeadlineMediumEmphasized,
     HeadlineMedium,
     HeadlineSmall,
+    TitleLarge,
     TitleMedium,
     TitleSmall,
     BodyLarge,
@@ -165,6 +166,7 @@ impl Type {
             Type::HeadlineLargeEmphasized => 32.0,
             Type::HeadlineMedium | Type::HeadlineMediumEmphasized => 28.0,
             Type::HeadlineSmall => 24.0,
+            Type::TitleLarge => 22.0,
             Type::TitleMedium | Type::BodyLarge => 16.0,
             Type::TitleSmall | Type::BodyMedium | Type::LabelLarge => 14.0,
             Type::BodySmall | Type::LabelMedium => 12.0,
@@ -178,9 +180,11 @@ impl Type {
             | Type::HeadlineLargeEmphasized
             | Type::HeadlineMediumEmphasized
             | Type::TitleMedium => bold_family(),
-            Type::TitleSmall | Type::LabelLarge | Type::LabelMedium | Type::LabelSmall => {
-                medium_family()
-            }
+            Type::TitleLarge
+            | Type::TitleSmall
+            | Type::LabelLarge
+            | Type::LabelMedium
+            | Type::LabelSmall => medium_family(),
             _ => FontFamily::Proportional,
         }
     }
@@ -209,20 +213,22 @@ pub const SPACE_24: f32 = 24.0;
 pub const SPACE_32: f32 = 32.0;
 pub const CONTENT_WIDTH: f32 = 1120.0;
 pub const APP_BAR_HEIGHT: f32 = 64.0;
-pub const NAV_BAR_HEIGHT: f32 = 64.0;
+pub const NAV_BAR_HEIGHT: f32 = 72.0;
 pub const RAIL_WIDTH: f32 = 96.0;
-pub const WIDE_RAIL_WIDTH: f32 = 208.0;
+pub const WIDE_RAIL_WIDTH: f32 = 224.0;
 
 /// Shape scale.
 pub const RADIUS_XS: f32 = 4.0;
 pub const RADIUS_SM: f32 = 8.0;
 pub const RADIUS_MD: f32 = 12.0;
-pub const RADIUS_LG: f32 = 16.0;
+pub const RADIUS_LG: f32 = 20.0;
 pub const RADIUS_XL: f32 = 28.0;
 pub const RADIUS_XXL: f32 = 32.0;
+pub const RADIUS_XXXL: f32 = 48.0;
 pub const RADIUS_FULL: f32 = 999.0;
 
 pub const MOTION_SPATIAL: f32 = 0.35;
+pub const MOTION_DISCLOSURE: f32 = 0.24;
 pub const MOTION_EFFECTS: f32 = 0.15;
 pub const MOTION_STATE: f32 = 0.12;
 
@@ -420,7 +426,7 @@ impl WindowClass {
     pub fn margin(self) -> f32 {
         match self {
             Self::Compact => SPACE_16,
-            _ => SPACE_24,
+            Self::Medium | Self::Expanded => SPACE_24,
         }
     }
 }
@@ -428,6 +434,9 @@ impl WindowClass {
 pub fn apply(ctx: &egui::Context, mode: Mode) {
     let p = Palette::for_mode(mode);
     let mut style = (*ctx.style()).clone();
+    if std::env::var_os("MCHOSE_REDUCED_MOTION").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        style.animation_time = 0.0;
+    }
     let dark = mode == Mode::Dark;
 
     let mut visuals = if dark {

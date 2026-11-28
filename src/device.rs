@@ -1,5 +1,5 @@
 //! High-level MCHOSE device: identity, info, profiles, lighting and per-key
-//! RGB, implemented on top of the two wire transports.
+//! RGB, implemented on top of the HID transports.
 
 use std::sync::Arc;
 
@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::protocol::{
     cmd, custom_area, Family, HidLink, BY_GET_KEY_COLORS, BY_GET_PALETTE, BY_GET_PERFORMANCE,
-    BY_SET_KEY_COLORS, BY_SET_PALETTE, BY_SET_PERFORMANCE,
+    BY_KEY_COLORS_LEN, BY_KEY_PLANE_LEN, BY_PALETTE_LEN, BY_PERFORMANCE_LEN, BY_SET_KEY_COLORS,
+    BY_SET_PALETTE, BY_SET_PERFORMANCE,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -20,6 +21,17 @@ pub struct DeviceIdentity {
     pub name: String,
     pub serial: Option<String>,
     pub path: String,
+    pub usb_revision: Option<u16>,
+}
+
+pub fn usb_revision_label(revision: u16) -> String {
+    let hex = format!("{revision:04x}");
+    if hex.bytes().all(|byte| byte.is_ascii_digit()) {
+        let major = hex[..2].trim_start_matches('0');
+        format!("{}.{}", if major.is_empty() { "0" } else { major }, &hex[2..])
+    } else {
+        format!("0x{hex}")
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -243,10 +255,10 @@ pub const BY_G75_KEYS: &[&str] = &[
     "→",
 ];
 
-const BY_KEY_PLANE_LEN: usize = 126;
 // G75 Pro WebHID getPerformance/setPerformance fields.
 const BY_POLLING_RATE: usize = 1;
 const BY_LATENCY_SWITCH: usize = 3;
+const BY_SLEEP_TIMER: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -272,6 +284,22 @@ impl PollingRate {
 pub struct PerformanceSettings {
     pub polling_rate: Option<PollingRate>,
     pub ultra_low_latency: Option<bool>,
+    pub sleep_timer: Option<SleepTimer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SleepTimer(u8);
+
+impl SleepTimer {
+    pub const MAX_STEPS: u32 = 40;
+
+    pub fn from_steps(steps: u32) -> Option<Self> {
+        (steps <= Self::MAX_STEPS).then(|| Self(steps as u8))
+    }
+
+    pub fn steps(self) -> u32 {
+        self.0.into()
+    }
 }
 
 impl PerformanceSettings {
@@ -286,6 +314,7 @@ impl PerformanceSettings {
                 2 => Some(false),
                 _ => None,
             },
+            sleep_timer: SleepTimer::from_steps(block[BY_SLEEP_TIMER].into()),
         }
     }
 
@@ -296,13 +325,20 @@ impl PerformanceSettings {
         if let Some(enabled) = self.ultra_low_latency {
             block[BY_LATENCY_SWITCH] = if enabled { 0 } else { 2 };
         }
+        if let Some(timer) = self.sleep_timer {
+            block[BY_SLEEP_TIMER] = timer.0;
+        }
+    }
+
+    fn matches(self, read_back: Self) -> bool {
+        self.polling_rate.is_none_or(|value| read_back.polling_rate == Some(value))
+            && self.ultra_low_latency.is_none_or(|value| read_back.ultra_low_latency == Some(value))
+            && self.sleep_timer.is_none_or(|value| read_back.sleep_timer == Some(value))
     }
 }
 
 const BY_LIGHT_TYPE: usize = 9;
 const BY_LIGHT_MODE: usize = 10;
-const BY_PERFORMANCE_LEN: usize = 128;
-const BY_PALETTE_LEN: usize = 490;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ByLightingProfile {
@@ -327,9 +363,11 @@ impl Device {
         path: &str,
         identity: DeviceIdentity,
         family: Family,
+        by_wired: bool,
         log: Arc<std::sync::Mutex<std::collections::VecDeque<crate::protocol::FrameLog>>>,
     ) -> Result<Self> {
-        let link = HidLink::open(path, family, log).context("не удалось открыть hidraw")?;
+        let link =
+            HidLink::open(path, family, by_wired, log).context("не удалось открыть hidraw")?;
         Ok(Self {
             link,
             identity,
@@ -345,12 +383,12 @@ impl Device {
         self.link.is_alive()
     }
 
-    pub fn receiver_model(&self) -> Result<Option<&'static str>> {
+    pub fn by_model(&self) -> Result<Option<&'static str>> {
         let response = self.call(crate::protocol::BY_GET_MODEL, &[])?;
         let code = response
             .get(..6)
             .context("короткий ответ о модели клавиатуры")?;
-        // The M HUB WebHID bundle's getPassWord returns the paired keyboard's model code.
+        // The M HUB WebHID bundle's getPassWord returns the keyboard's model code.
         Ok(match code {
             [3, 0, 0, 0, 0x02, 0x1c] => Some("MCHOSE G87"),
             [3, 0, 0, 0, 0x00, 0x77] => Some("MCHOSE K99"),
@@ -359,6 +397,7 @@ impl Device {
             [3, 0, 0, 0, 0x00, 0xd6] => Some("MCHOSE X75"),
             [3, 0, 0, 0, 0x01, 0xc6] => Some("MCHOSE X75 V2"),
             [3, 0, 0, 0, 0x01, 0x15] => Some("MCHOSE G75 Pro"),
+            [3, 0, 0, 0, 0x01, 0xc7] => Some("MCHOSE KX75"),
             [3, 0, 0, 0, 0x01, 0x74] => Some("MCHOSE GX87"),
             [3, 0, 0, 0, 0x01, 0xed] => Some("MCHOSE GX87 V2"),
             [3, 0, 0, 0, 0x01, 0x35] => Some("MCHOSE K87"),
@@ -417,7 +456,11 @@ impl Device {
                 Ok(BaseState {
                     battery: battery.map(|(level, _)| level),
                     charging: battery.map(|(_, charging)| charging),
-                    connection: Some("wireless".into()),
+                    connection: Some(if self.link.is_by_wired() {
+                        "wired".into()
+                    } else {
+                        "wireless".into()
+                    }),
                     ..BaseState::default()
                 })
             }
@@ -664,37 +707,17 @@ impl Device {
     pub fn apply_performance(&self, change: PerformanceSettings) -> Result<PerformanceSettings> {
         let mut block = self.by_performance()?;
         let current = PerformanceSettings::from_by_block(&block);
-        let same_rate = change
-            .polling_rate
-            .is_none_or(|rate| current.polling_rate == Some(rate));
-        let same_latency = change
-            .ultra_low_latency
-            .is_none_or(|enabled| current.ultra_low_latency == Some(enabled));
-        if same_rate && same_latency {
+        if change.matches(current) {
             return Ok(current);
         }
         change.patch_by_block(&mut block);
         self.link.write_by_block(BY_SET_PERFORMANCE, &block)?;
         let confirmed = PerformanceSettings::from_by_block(&self.by_performance()?);
         anyhow::ensure!(
-            change
-                .polling_rate
-                .is_none_or(|rate| confirmed.polling_rate == Some(rate))
-                && change
-                    .ultra_low_latency
-                    .is_none_or(|enabled| confirmed.ultra_low_latency == Some(enabled)),
+            change.matches(confirmed),
             "клавиатура вернула другие значения после записи"
         );
         Ok(confirmed)
-    }
-
-    fn write_by_palette(&self, mut palette: Vec<u8>) -> Result<()> {
-        // The WebHID wireless palette writer appends two reports. The
-        // second starts with two reserved bytes and the 5a/a5 marker.
-        palette.extend_from_slice(&[0; 16]);
-        palette.extend_from_slice(&[0x5a, 0xa5]);
-        palette.extend_from_slice(&[0; 10]);
-        self.link.write_by_block(BY_SET_PALETTE, &palette)
     }
 
     pub fn capture_by_profile(&self) -> Result<ByLightingProfile> {
@@ -710,7 +733,7 @@ impl Device {
             profile.performance.len() == BY_PERFORMANCE_LEN
                 && profile.performance.ends_with(&[0x5a, 0xa5])
                 && profile.palette.len() == BY_PALETTE_LEN
-                && profile.key_colors.len() == 3 * BY_KEY_PLANE_LEN,
+                && profile.key_colors.len() == BY_KEY_COLORS_LEN,
             "неизвестный формат сохранённого профиля BY"
         );
         let current = self.capture_by_profile()?;
@@ -743,7 +766,7 @@ impl Device {
         target: &ByLightingProfile,
     ) -> Result<()> {
         if target.palette != current.palette {
-            self.write_by_palette(target.palette.clone())?;
+            self.write_by_palette(&target.palette)?;
         }
         if target.key_colors != current.key_colors {
             self.link
@@ -763,6 +786,18 @@ impl Device {
             "неизвестный формат палитры BY"
         );
         Ok(data)
+    }
+
+    fn write_by_palette(&self, palette: &[u8]) -> Result<()> {
+        self.link.write_by_block(BY_SET_PALETTE, palette)?;
+        // A successful USB transfer does not mean the firmware stored the palette.
+        if self.link.is_by_wired() {
+            anyhow::ensure!(
+                self.by_palette()? == palette,
+                "клавиатура не сохранила палитру подсветки"
+            );
+        }
+        Ok(())
     }
 
     fn by_lighting(&self) -> Result<ZoneLight> {
@@ -802,7 +837,8 @@ impl Device {
                     .any(|(effect, _)| *effect == change.effect),
             "эффект или зона подсветки BY не поддерживаются"
         );
-        let mut settings = self.by_performance()?;
+        let current_settings = self.by_performance()?;
+        let mut settings = current_settings.clone();
         let effect = if change.enabled { change.effect } else { 0 };
         let mut palette = None;
         settings[BY_LIGHT_TYPE] = u8::from(effect == 21);
@@ -830,9 +866,12 @@ impl Device {
         }
 
         if let Some(data) = palette {
-            self.write_by_palette(data)?;
+            self.write_by_palette(&data)?;
         }
-        self.link.write_by_block(BY_SET_PERFORMANCE, &settings)
+        if settings != current_settings {
+            self.link.write_by_block(BY_SET_PERFORMANCE, &settings)?;
+        }
+        Ok(())
     }
 
     pub fn lighting(&self, profile: u8) -> Result<Vec<ZoneLight>> {
@@ -962,7 +1001,7 @@ impl Device {
         );
         let bytes = self.call(BY_GET_KEY_COLORS, &[])?;
         anyhow::ensure!(
-            bytes.len() == 3 * BY_KEY_PLANE_LEN,
+            bytes.len() == BY_KEY_COLORS_LEN,
             "неизвестный формат цветов клавиш BY"
         );
         Ok(bytes)
@@ -1079,6 +1118,7 @@ mod performance_tests {
         let requested = PerformanceSettings {
             polling_rate: Some(PollingRate::Hz500),
             ultra_low_latency: Some(true),
+            ..Default::default()
         };
         requested.patch_by_block(&mut block);
         assert_eq!(block[BY_POLLING_RATE], 2);
@@ -1093,9 +1133,37 @@ mod performance_tests {
         PerformanceSettings {
             polling_rate: None,
             ultra_low_latency: Some(false),
+            ..Default::default()
         }
         .patch_by_block(&mut block);
         assert_eq!(block[BY_POLLING_RATE], 2);
         assert_eq!(block[BY_LATENCY_SWITCH], 2);
+    }
+
+    #[test]
+    fn by_sleep_timer_changes_only_its_byte_and_requires_readback() {
+        let original = [0x55; BY_PERFORMANCE_LEN];
+        for steps in [0, 1, 12, 40] {
+            let requested = PerformanceSettings {
+                sleep_timer: SleepTimer::from_steps(steps),
+                ..Default::default()
+            };
+            let mut block = original;
+            assert!(!requested.matches(PerformanceSettings::from_by_block(&block)));
+            requested.patch_by_block(&mut block);
+            assert_eq!(block[24], steps as u8);
+            assert!(requested.matches(PerformanceSettings::from_by_block(&block)));
+            block[24] = original[24];
+            assert_eq!(block, original);
+        }
+        assert!(SleepTimer::from_steps(41).is_none());
+    }
+
+    #[test]
+    fn usb_revision_retains_the_decimal_minor_digits() {
+        assert_eq!(usb_revision_label(0x0500), "5.00");
+        assert_eq!(usb_revision_label(0x0012), "0.12");
+        assert_eq!(usb_revision_label(0x3001), "30.01");
+        assert_eq!(usb_revision_label(0x01af), "0x01af");
     }
 }

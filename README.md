@@ -31,7 +31,8 @@ saved to `~/.config/mchose-hub/language`.
 
 The UI is hand-built on [egui](https://github.com/emilk/egui) following
 Material 3 Expressive (colour roles, shape scale, spring motion), with light and
-dark themes.
+dark themes. Set `MCHOSE_REDUCED_MOTION=1` to disable interface motion; control
+state and feedback remain visible without animations.
 
 ## Supported hardware
 
@@ -41,6 +42,16 @@ its physical key layout is drawn only for that keyboard, other models get a
 generic grid. Anything else the CDN catalog lists may connect, but not every
 feature is guaranteed to work on it. Reports from other models are welcome;
 the HID frame log on the Diagnostics page is the most useful thing to attach.
+
+The G75 Pro supports both a direct USB data cable and the 2.4 GHz receiver.
+Put the keyboard in wired mode and look for the `USB` entry on the Device
+page. If the app is already connected to the receiver, rescan and select the
+USB entry to switch without unplugging the receiver.
+
+Under Device > Advanced settings, set the G75 Pro's wireless idle timer from
+30 seconds to 20 minutes, or choose Never sleep. For BY keyboards the Device
+page shows the USB descriptor revision when a firmware version is unavailable.
+Over 2.4 GHz this is the receiver's revision, not the keyboard's firmware.
 
 ## Install
 
@@ -64,7 +75,8 @@ makepkg -si
 
 This installs the binary, a desktop entry, an icon and a udev rule
 (`70-mchose.rules`) that grants the active session access to MCHOSE hidraw
-devices (`uaccess`, vendor `41e4`). Replug the keyboard once after installing.
+devices (`41e4`) and the wired BY control interfaces (`258a:010c`, `3554:fa09`).
+Replug the keyboard once after installing.
 
 ### From source
 

@@ -18,6 +18,13 @@ pub fn rule_path(vid: u16, pid: u16) -> String {
 
 pub fn rule_text(vid: u16, pid: u16, name: &str) -> String {
     let name = name.replace(['\r', '\n'], " ");
+    if hid::by_wired_usage_page(vid, pid).is_some() {
+        return format!(
+            "# MCHOSE Hub — {name}\n\
+             SUBSYSTEM==\"hidraw\", ATTRS{{idVendor}}==\"{vid:04x}\", ATTRS{{idProduct}}==\"{pid:04x}\", IMPORT{{builtin}}=\"usb_id\"\n\
+             SUBSYSTEM==\"hidraw\", ENV{{ID_USB_VENDOR_ID}}==\"{vid:04x}\", ENV{{ID_USB_MODEL_ID}}==\"{pid:04x}\", ATTRS{{bInterfaceSubClass}}==\"00\", TAG+=\"uaccess\"\n"
+        );
+    }
     format!(
         "# MCHOSE Hub — {name}\n\
          # Generated automatically for hidraw access.\n\

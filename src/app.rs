@@ -10,7 +10,8 @@ use crate::calibration::{Calibration, Restore, Stage, Tint, CHECK_COLOR};
 use crate::catalog::{CatalogStatus, PresetKey};
 use crate::color::{ColorCorrection, GAIN_RANGE, GAMMA_RANGE};
 use crate::device::{
-    by_effect_has_color, LightingChange, PerformanceSettings, PollingRate, ZoneLight,
+    by_effect_has_color, usb_revision_label, LightingChange, PerformanceSettings, PollingRate,
+    SleepTimer, ZoneLight,
     BY_LIGHT_EFFECTS,
 };
 use crate::i18n;
@@ -115,6 +116,7 @@ pub struct App {
     sync_pending: bool,
     lighting_pending: Option<&'static str>,
     advanced_open: bool,
+    disclosure_closing: bool,
     correction: ColorCorrection,
     correction_open: bool,
     keys_requested: bool,
@@ -187,6 +189,7 @@ impl App {
             sync_pending: false,
             lighting_pending: None,
             advanced_open: false,
+            disclosure_closing: false,
             correction: ColorCorrection::default(),
             correction_open: false,
             keys_requested: false,
@@ -406,11 +409,13 @@ impl App {
         }
         let Some(status) = &self.status else { return };
         let accessible = || status.devices.iter().filter(|row| row.accessible);
+        let mut wired = accessible().filter(|row| row.by_wired);
         let mut vendor =
             accessible().filter(|row| row.usage_page.is_some_and(|page| page >= 0xff00));
-        let first = vendor.next();
-        let candidate = if first.is_some() {
-            first.filter(|_| vendor.next().is_none())
+        let candidate = if let Some(first) = wired.next() {
+            Some(first).filter(|_| wired.next().is_none())
+        } else if let Some(first) = vendor.next() {
+            Some(first).filter(|_| vendor.next().is_none())
         } else {
             let mut all = accessible();
             all.next().filter(|_| all.next().is_none())
@@ -536,31 +541,37 @@ impl App {
                 .show_separator_line(false)
                 .frame(
                     Frame::none()
-                        .fill(p.surface)
+                        .fill(p.surface_container)
                         .inner_margin(Margin::symmetric(SPACE_8, SPACE_8)),
                 )
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(SPACE_12, SPACE_8);
-                    let brand = |ui: &mut Ui| {
-                        let (mark, _) =
-                            ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
-                        ui.painter().rect_filled(mark, theme::RADIUS_LG, p.primary);
-                        m3::paint_icon(
-                            ui.painter(),
-                            mark.shrink(SPACE_12),
-                            Icon::Keyboard,
-                            p.on_primary,
-                        );
-                    };
+                    let (brand, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), theme::APP_BAR_HEIGHT - 2.0 * SPACE_8),
+                        egui::Sense::hover(),
+                    );
+                    let brand_x = if expanded { brand.left() + 28.0 } else { brand.center().x };
+                    let mark = egui::Rect::from_center_size(
+                        egui::pos2(brand_x, brand.center().y),
+                        Vec2::splat(40.0),
+                    );
+                    ui.painter().rect_filled(mark, 14.0, p.primary_container);
+                    m3::paint_icon(
+                        ui.painter(),
+                        mark.shrink(SPACE_8),
+                        Icon::Keyboard,
+                        p.on_primary_container,
+                    );
                     if expanded {
-                        ui.horizontal(|ui| {
-                            ui.add_space(SPACE_8);
-                            brand(ui);
-                            ui.label(theme::text("MCHOSE Hub", Type::TitleMedium, p.on_surface));
-                        });
-                    } else {
-                        ui.vertical_centered(brand);
+                        ui.painter().text(
+                            egui::pos2(mark.right() + SPACE_12, mark.center().y),
+                            Align2::LEFT_CENTER,
+                            "MCHOSE Hub",
+                            Type::TitleMedium.font(),
+                            p.on_surface,
+                        );
                     }
+                    ui.add_space(SPACE_4);
                     ui.add_space(SPACE_16);
                     if expanded {
                         self.destinations(ui, p, None, true);
@@ -603,14 +614,18 @@ impl App {
 
     fn page_intro(&self, ui: &mut Ui, p: &Palette, class: WindowClass) {
         ui.scope(|ui| {
+            ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = SPACE_8;
-            let role = if class == WindowClass::Compact {
-                Type::HeadlineMediumEmphasized
+            let role = if class == WindowClass::Expanded {
+                Type::DisplayMediumEmphasized
             } else {
                 Type::HeadlineLargeEmphasized
             };
             ui.label(theme::text(self.view.label(), role, p.on_surface));
-            m3::supporting_text(ui, p, self.view.description());
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width().min(640.0));
+                m3::supporting_text(ui, p, self.view.description());
+            });
         });
     }
 
@@ -620,13 +635,23 @@ impl App {
         self.permission_banner(ui, p);
         if let Some(device) = &self.device {
             self.device_hero(ui, p, device);
+            let battery = device
+                .base
+                .as_ref()
+                .and_then(|base| base.battery)
+                .filter(|value| *value <= 100);
+            Frame::none()
+                .fill(p.secondary_container)
+                .rounding(theme::RADIUS_XXL)
+                .inner_margin(Margin::same(SPACE_16))
+                .show(ui, |ui| Self::battery_tile(ui, p, device, battery));
         }
-        self.device_list(ui, p);
         if self.device.as_ref().is_some_and(|device| {
             device.family == Family::By && device.identity.name == "MCHOSE G75 Pro"
         }) {
             self.advanced_options(ui, p);
         }
+        self.device_list(ui, p);
         self.catalog_card(ui, p);
     }
 
@@ -698,7 +723,7 @@ impl App {
                             }
                     });
                     let progress = theme::motion_progress(ui.ctx(), open_id.with("motion"), open, theme::MOTION_SPATIAL);
-                    m3::reveal(ui, open_id.with("body"), open, progress, |ui| {
+                    m3::reveal(ui, open_id.with("body"), open, progress, None, |ui| {
                         Frame::none()
                             .fill(p.surface)
                             .rounding(theme::RADIUS_SM)
@@ -741,70 +766,57 @@ impl App {
 
     fn device_hero(&self, ui: &mut Ui, p: &Palette, device: &Snapshot) {
         Frame::none()
-            .fill(match self.mode {
-                Mode::Light => p.primary_container,
-                Mode::Dark => p.surface_container_high,
-            })
+            .fill(p.surface_container_low)
             .rounding(theme::RADIUS_XXL)
-            .inner_margin(Margin::same(SPACE_24))
+            .inner_margin(Margin::same(SPACE_16))
             .show(ui, |ui| {
                 let width = ui.available_width();
                 ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = SPACE_16;
-                let ink = match self.mode {
-                    Mode::Light => p.on_primary_container,
-                    Mode::Dark => p.on_surface,
-                };
-                let name = &device.model.name;
-                let role = if width >= 620.0 && name.chars().count() <= 24 {
-                    Type::DisplayMediumEmphasized
-                } else {
-                    Type::HeadlineLargeEmphasized
-                };
-                ui.add(egui::Label::new(theme::text(name, role, ink)).wrap());
-                if width >= 620.0 {
+                ui.spacing_mut().item_spacing.y = SPACE_24;
+                if width >= 700.0 {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = SPACE_24;
-                        let text_width = (width * 0.38).clamp(244.0, 320.0);
+                        let left = (width * 0.44).clamp(288.0, 410.0);
                         ui.allocate_ui_with_layout(
-                            Vec2::new(text_width, 0.0),
+                            Vec2::new(left, 0.0),
                             Layout::top_down(Align::Min),
                             |ui| {
-                                ui.set_width(text_width);
-                                self.device_summary(ui, p, device)
+                                ui.set_width(left);
+                                ui.spacing_mut().item_spacing.y = SPACE_16;
+                                m3::chip(ui, p, "Подключено", true, Some(p.tertiary));
+                                ui.add(
+                                    egui::Label::new(theme::text(
+                                        &device.model.name,
+                                        Type::HeadlineLargeEmphasized,
+                                        p.on_surface,
+                                    ))
+                                    .wrap(),
+                                );
+                                self.device_summary(ui, p, device);
                             },
                         );
-                        let art = Vec2::new(ui.available_width(), 176.0);
-                        self.device_art(ui, p, device, art);
+                        let art_width = ui.available_width().max(1.0);
+                        self.device_art(ui, p, device, Vec2::new(art_width, 200.0));
                     });
                 } else {
-                    ui.scope(|ui| self.device_summary(ui, p, device));
-                    self.device_art(ui, p, device, Vec2::new(width, 152.0));
+                    m3::chip(ui, p, "Подключено", true, Some(p.tertiary));
+                    ui.add(
+                        egui::Label::new(theme::text(
+                            &device.model.name,
+                            Type::HeadlineLargeEmphasized,
+                            p.on_surface,
+                        ))
+                        .wrap(),
+                    );
+                    self.device_summary(ui, p, device);
+                    let height = (width * 0.46).clamp(100.0, 180.0);
+                    self.device_art(ui, p, device, Vec2::new(width, height));
                 }
             });
     }
 
     fn device_summary(&self, ui: &mut Ui, p: &Palette, device: &Snapshot) {
-        let (ink, muted, meter, track_fill) = match self.mode {
-            Mode::Light => (
-                p.on_primary_container,
-                p.on_primary_container.gamma_multiply(0.8),
-                p.on_primary_container,
-                p.on_primary_container.gamma_multiply(0.2),
-            ),
-            Mode::Dark => (
-                p.on_surface,
-                p.on_surface_variant,
-                p.primary,
-                p.outline_variant,
-            ),
-        };
-        let battery = device
-            .base
-            .as_ref()
-            .and_then(|base| base.battery)
-            .filter(|value| *value <= 100);
-        ui.spacing_mut().item_spacing.y = SPACE_16;
+        ui.spacing_mut().item_spacing.y = SPACE_4;
         let connection = match device
             .base
             .as_ref()
@@ -817,66 +829,85 @@ impl App {
         };
         let detail = |ui: &mut Ui, label, value: &str| {
             ui.spacing_mut().item_spacing.y = SPACE_4;
-            ui.label(theme::text(label, Type::LabelMedium, muted));
-            ui.add(egui::Label::new(theme::text(value, Type::TitleMedium, ink)).truncate())
-                .on_hover_text(i18n::tr(value));
+            ui.label(theme::text(label, Type::LabelMedium, p.on_surface_variant));
+            ui.add(
+                egui::Label::new(theme::text(value, Type::TitleMedium, p.on_surface)).truncate(),
+            )
+            .on_hover_text(i18n::tr(value));
+        };
+        let (version_label, version) = if let Some(fw) = &device.firmware {
+            ("Прошивка", fw.fw_label.clone())
+        } else if let Some(revision) = device.identity.usb_revision {
+            let label = if device.family == Family::By && device.identity.pid == 0x2001 {
+                "Ревизия донгла"
+            } else {
+                "Ревизия USB"
+            };
+            (label, usb_revision_label(revision))
+        } else {
+            ("Прошивка", "Нет данных".to_owned())
         };
         ui.columns(2, |columns| {
             detail(&mut columns[0], "Подключение", connection);
-            detail(
-                &mut columns[1],
-                "Прошивка",
-                device
-                    .firmware
-                    .as_ref()
-                    .map_or("Нет данных", |fw| fw.fw_label.as_str()),
-            );
+            detail(&mut columns[1], version_label, &version);
         });
-        m3::divider_color(ui, track_fill);
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = SPACE_8;
-            ui.label(theme::text("Заряд батареи", Type::LabelMedium, muted));
-            ui.horizontal(|ui| {
-                ui.set_min_height(32.0);
-                ui.label(theme::text(
-                    battery.map_or_else(|| "Нет данных".into(), |level| format!("{level}%")),
-                    if battery.is_some() {
-                        Type::HeadlineMedium
-                    } else {
-                        Type::TitleMedium
-                    },
-                    ink,
-                ));
-                if device
-                    .base
-                    .as_ref()
-                    .is_some_and(|base| base.charging == Some(true))
-                {
-                    m3::list_status(ui, Icon::Battery, "Заряжается", ink);
-                }
-            });
-            if let Some(battery) = battery {
-                let (track, response) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), SPACE_8),
-                    egui::Sense::hover(),
-                );
-                let target = f32::from(battery) / 100.0;
-                let level = ui
-                    .ctx()
-                    .animate_value_with_time(
-                        response.id.with(&device.identity.path),
-                        target,
-                        theme::motion_duration(ui.ctx(), theme::MOTION_SPATIAL),
-                    )
-                    .clamp(0.0, 1.0);
-                ui.painter()
-                    .rect_filled(track, theme::RADIUS_FULL, track_fill);
-                if level > 0.0 {
-                    let fill = track.with_max_x(track.left() + track.width() * level);
-                    ui.painter().rect_filled(fill, theme::RADIUS_FULL, meter);
-                }
+    }
+
+    fn battery_tile(ui: &mut Ui, p: &Palette, device: &Snapshot, battery: Option<u8>) {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = SPACE_8;
+        ui.label(theme::text(
+            "Заряд батареи",
+            Type::LabelMedium,
+            p.on_secondary_container,
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_16;
+            ui.label(theme::text(
+                battery.map_or_else(|| "Нет данных".into(), |level| format!("{level}%")),
+                if battery.is_some() {
+                    Type::HeadlineLargeEmphasized
+                } else {
+                    Type::TitleMedium
+                },
+                p.on_secondary_container,
+            ));
+            if device
+                .base
+                .as_ref()
+                .is_some_and(|base| base.charging == Some(true))
+            {
+                m3::list_status(ui, Icon::Battery, "Заряжается", p.on_secondary_container);
             }
         });
+        if let Some(battery) = battery {
+            let (track, response) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), SPACE_12),
+                egui::Sense::hover(),
+            );
+            let target = f32::from(battery) / 100.0;
+            let level = theme::spring(
+                ui.ctx(),
+                response.id.with(&device.identity.path),
+                target,
+                theme::SPRING_DEFAULT_SPATIAL,
+            )
+            .clamp(0.0, 1.0);
+            let edge = track.left() + track.width() * level;
+            let gap = if level > 0.0 && level < 1.0 { SPACE_8 } else { 0.0 };
+            if level > 0.0 {
+                let fill = track.with_max_x((edge - gap / 2.0).max(track.left()));
+                ui.painter().rect_filled(fill, theme::RADIUS_FULL, p.secondary);
+            }
+            if level < 1.0 {
+                let rest = track.with_min_x((edge + gap / 2.0).min(track.right()));
+                ui.painter().rect_filled(
+                    rest,
+                    theme::RADIUS_FULL,
+                    p.on_secondary_container.gamma_multiply(0.16),
+                );
+            }
+        }
     }
 
     fn device_art(&self, ui: &mut Ui, p: &Palette, device: &Snapshot, viewport: Vec2) {
@@ -890,36 +921,13 @@ impl App {
                 .and_then(|url| self.images.get(url))
                 .and_then(Option::as_ref)
         };
+        let viewport = Vec2::new(viewport.x.max(1.0), viewport.y.max(1.0));
         let (rect, _) = ui.allocate_exact_size(viewport, egui::Sense::hover());
         let painter = ui.painter();
-        let (fill, ink, dots) = match self.mode {
-            Mode::Light => (
-                p.tertiary_container,
-                p.on_tertiary_container,
-                p.on_tertiary_container.gamma_multiply(0.24),
-            ),
-            Mode::Dark => (
-                p.surface_container_lowest,
-                p.on_surface_variant,
-                p.outline.gamma_multiply(0.24),
-            ),
-        };
-        painter.rect_filled(rect, theme::RADIUS_XL, fill);
-        let grid = rect.shrink(SPACE_24);
-        let columns = (grid.width() / SPACE_12) as usize;
-        let rows = (grid.height() / SPACE_12) as usize;
-        for y in 0..=rows {
-            for x in 0..=columns {
-                let offset = egui::vec2(
-                    x as f32 - columns as f32 / 2.0,
-                    y as f32 - rows as f32 / 2.0,
-                );
-                painter.circle_filled(rect.center() + offset * SPACE_12, 1.0, dots);
-            }
-        }
         if let Some(texture) = texture {
             let size = texture.size_vec2();
-            let scale = (grid.width() / size.x).min(grid.height() / size.y);
+            let footprint = (viewport - Vec2::splat(2.0 * SPACE_8)).max(Vec2::splat(1.0));
+            let scale = (footprint.x / size.x).min(footprint.y / size.y).max(0.0);
             painter.image(
                 texture.id(),
                 egui::Rect::from_center_size(rect.center(), size * scale),
@@ -929,9 +937,9 @@ impl App {
         } else {
             m3::paint_icon(
                 painter,
-                egui::Rect::from_center_size(rect.center(), Vec2::splat(80.0)),
+                egui::Rect::from_center_size(rect.center(), Vec2::splat(72.0)),
                 Icon::Keyboard,
-                ink,
+                p.tertiary,
             );
         }
     }
@@ -945,21 +953,17 @@ impl App {
             let summary = self.status.as_ref().map(|status| {
                 format!("Обнаружено: {}", status.devices.len())
             });
-            Frame::none()
-                .inner_margin(Margin::symmetric(SPACE_16, 0.0))
-                .show(ui, |ui| {
-                    m3::card_header(ui, p, "Подключение", summary.as_deref(), |ui| {
-                        scan = m3::button_icon(
-                            ui,
-                            p,
-                            "Найти устройства",
-                            Some(Icon::Refresh),
-                            ButtonKind::Tonal,
-                            idle,
-                        )
-                        .clicked();
-                    });
-                });
+            m3::card_header(ui, p, "Подключение", summary.as_deref(), |ui| {
+                scan = m3::button_icon(
+                    ui,
+                    p,
+                    "Найти устройства",
+                    Some(Icon::Refresh),
+                    ButtonKind::Tonal,
+                    idle,
+                )
+                .clicked();
+            });
             match &self.status {
                 None => {
                     m3::card(ui, p, CardVariant::Filled, |ui| {
@@ -1065,58 +1069,25 @@ impl App {
         let current = self.device.as_ref().and_then(|device| device.performance);
         let idle = self.idle();
         let mut apply = false;
-        m3::disclosure_card(
+        self.disclosure_closing = m3::disclosure_card(
             ui,
             p,
             "Расширенные настройки",
-            "Частота опроса и Ultra Low Latency",
+            "Сон и скорость отклика",
             &mut self.advanced_open,
             |ui| {
-                m3::divider(ui, p);
+                ui.add_space(SPACE_12);
                 let Some(current) = current else {
-                    ui.label(theme::text(
+                    m3::supporting_text(
+                        ui,
+                        p,
                         "Не удалось считать параметры. Нажмите «Обновить» в верхней панели.",
-                        Type::BodyMedium,
-                        p.on_surface_variant,
-                    ));
+                    );
                     return;
                 };
                 ui.add_enabled_ui(idle, |ui| {
-                    ui.label(theme::text(
-                        "Частота опроса",
-                        Type::TitleSmall,
-                        p.on_surface,
-                    ));
-                    m3::supporting_text(ui, p, "Как часто клавиатура передаёт данные компьютеру.");
-                    let rate = self.performance_draft.polling_rate.or(current.polling_rate);
-                    let selected = PollingRate::ALL.iter().position(|item| Some(*item) == rate);
-                    let labels = PollingRate::ALL.map(PollingRate::label);
-                    if let Some(index) =
-                        m3::connected_group(ui, p, &labels, selected.unwrap_or(usize::MAX))
-                    {
-                        let rate = Some(PollingRate::ALL[index]);
-                        self.performance_draft.polling_rate =
-                            rate.filter(|_| rate != current.polling_rate);
-                    }
-                    m3::divider(ui, p);
-                    let latency = self
-                        .performance_draft
-                        .ultra_low_latency
-                        .or(current.ultra_low_latency);
-                    let mut enabled = latency.unwrap_or_default();
-                    let details = if latency.is_some() {
-                        "Режим минимальной задержки ввода"
-                    } else {
-                        "Режим минимальной задержки ввода. Текущее состояние неизвестно."
-                    };
-                    if m3::switch_row(ui, p, "Ultra Low Latency", Some(details), &mut enabled)
-                        .changed()
-                    {
-                        self.performance_draft.ultra_low_latency =
-                            Some(enabled).filter(|_| Some(enabled) != current.ultra_low_latency);
-                    }
+                    performance_rows(ui, p, current, &mut self.performance_draft);
                 });
-                m3::divider(ui, p);
                 let edited = self.performance_draft != PerformanceSettings::default();
                 m3::actions(ui, |ui| {
                     apply = m3::filled(ui, p, "Применить", edited && idle).clicked();
@@ -1142,7 +1113,8 @@ impl App {
         let idle = self.idle();
         let ready = device.base.is_some() && idle;
         let correction = self.correction;
-        let bg = m3::card_fill(p, CardVariant::Outlined);
+        let bg = m3::card_fill(p, CardVariant::Filled);
+        let keyboard_bg = m3::card_fill(p, CardVariant::Outlined);
         let keys_available = !device.keys.is_empty() && device.key_layers > 0;
         let layers = device.key_layers.clamp(1, usize::from(u8::MAX)) as u8;
         let layer = self.layer.min(layers - 1);
@@ -1174,8 +1146,10 @@ impl App {
             let index = if labels.len() > 1 {
                 m3::card(ui, p, CardVariant::Filled, |ui| {
                     let title = theme::text("Зона подсветки", Type::TitleMedium, p.on_surface);
-                    let select =
-                        |ui: &mut Ui| m3::connected_group(ui, p, &labels, index).unwrap_or(index);
+                    let select = |ui: &mut Ui| {
+                        m3::connected_group(ui, p, &labels, index, m3::GroupSelection::Checkmark)
+                            .unwrap_or(index)
+                    };
                     if ui.available_width() >= 640.0 {
                         ui.horizontal(|ui| {
                             ui.set_min_height(48.0);
@@ -1221,44 +1195,6 @@ impl App {
             form.edited |= toggled;
         }
 
-        if keys_available {
-            let view = KeyboardView {
-                keys: &device.keys,
-                physical: by && device.identity.name == "MCHOSE G75 Pro",
-                layers,
-                layered: !by,
-                idle,
-                interactive: keys_mode
-                    && idle
-                    && zone
-                        .and_then(|zone| self.lighting_form.get(zone))
-                        .is_none_or(|form| form.enabled),
-                by,
-                bg,
-            };
-            let before = self.layer;
-            let mut next = layer;
-            let enable = keyboard_card(
-                ui,
-                p,
-                &view,
-                &mut next,
-                &self.key_colors,
-                &mut self.selected_keys,
-            );
-            if next != before {
-                self.layer = next;
-                self.selected_keys.clear();
-                self.key_colors.clear();
-                self.keys_requested = false;
-            }
-            if enable {
-                if let Some(form) = zone.and_then(|zone| self.lighting_form.get_mut(zone)) {
-                    form.effect = 21;
-                    form.edited = true;
-                }
-            }
-        }
 
         if let Some(zone) = zone {
             let saved = device.lighting.iter().find(|item| item.zone == zone);
@@ -1267,7 +1203,7 @@ impl App {
             let form = self.lighting_form.get_mut(zone).unwrap();
             let mut changed = false;
             let mut key_action = KeyAction::None;
-            panel_row(ui, p, "lighting-panels", [1.25, 0.85, 1.15], |ui, index| {
+            lighting_panels(ui, p, |ui, index| {
                 ui.add_enabled_ui(form.enabled && idle, |ui| match index {
                     0 => {
                         panel_title(ui, p, "Эффекты");
@@ -1351,6 +1287,46 @@ impl App {
             if let Some(change) = change {
                 lighting_job = Some((profile, change, zone));
             }
+        if keys_available {
+            let view = KeyboardView {
+                keys: &device.keys,
+                physical: by && device.identity.name == "MCHOSE G75 Pro",
+                layers,
+                layered: !by,
+                idle,
+                interactive: keys_mode
+                    && idle
+                    && self
+                        .lighting_form
+                        .get(zone)
+                        .is_none_or(|form| form.enabled),
+                by,
+                bg: keyboard_bg,
+            };
+            let before = self.layer;
+            let mut next = layer;
+            let enable = keyboard_card(
+                ui,
+                p,
+                &view,
+                &mut next,
+                &self.key_colors,
+                &mut self.selected_keys,
+            );
+            if next != before {
+                self.layer = next;
+                self.selected_keys.clear();
+                self.key_colors.clear();
+                self.keys_requested = false;
+            }
+            if enable {
+                if let Some(form) = self.lighting_form.get_mut(zone) {
+                    form.effect = 21;
+                    form.edited = true;
+                }
+            }
+        }
+
             match key_action {
                 KeyAction::Apply => {
                     let color = hex_rgb(correction.apply(self.key_color));
@@ -1417,7 +1393,7 @@ impl App {
         let mut action = None;
         let correction = &mut self.correction;
         let calibration = &self.calibration;
-        m3::disclosure_card(
+        self.disclosure_closing = m3::disclosure_card(
             ui,
             p,
             "Коррекция цвета",
@@ -1557,7 +1533,7 @@ impl App {
         }
         let profiles = &device.profiles;
         let idle = !self.busy;
-        let bg = m3::card_fill(p, CardVariant::Outlined);
+        let bg = p.surface_container_low;
         let mut job = None;
         let mut order = Vec::new();
         for index in profiles
@@ -1571,6 +1547,7 @@ impl App {
                 order.push(index);
             }
         }
+        let row_count = order.len();
         m3::card(ui, p, CardVariant::Outlined, |ui| {
             m3::card_header(
                 ui,
@@ -1579,12 +1556,11 @@ impl App {
                 Some("Активный профиль используется сейчас. Сохранение имени не переключает профиль."),
                 |_| {},
             );
-            let wide = ui.available_width() >= 660.0;
+            let wide = ui.available_width() >= 760.0;
             for (position, index) in order.into_iter().enumerate() {
                 if position != 0 {
-                    m3::divider(ui, p);
+                    ui.add_space(theme::SPACE_2);
                 }
-                m3::field_clearance(ui);
                 let current = profiles
                     .names
                     .get(index as usize)
@@ -1596,36 +1572,52 @@ impl App {
                 let active = index == profiles.active;
                 let mut rename = false;
                 let mut activate = false;
-                let mut row_actions = |ui: &mut Ui, name: &str| {
-                    ui.spacing_mut().item_spacing.x = SPACE_8;
-                    if active {
-                        m3::chip(ui, p, "Активный профиль", true, Some(p.primary));
-                    } else {
-                        activate = m3::outline(ui, p, "Активировать", idle).clicked();
-                    }
-                    rename =
-                        m3::tonal(ui, p, "Сохранить имя", idle && name.trim() != current).clicked();
-                };
-                ui.horizontal(|ui| {
-                    ui.set_min_height(56.0);
-                    ui.spacing_mut().item_spacing.x = SPACE_16;
-                    let (avatar_bg, avatar_fg) = if active {
-                        (p.primary_container, p.on_primary_container)
-                    } else {
-                        (p.surface_container_highest, p.on_surface_variant)
-                    };
-                    m3::avatar_text(ui, avatar_bg, avatar_fg, &(index as u16 + 1).to_string());
-                    let width = if wide { 260.0 } else { ui.available_width() };
-                    m3::text_field(ui, p, ("name", index), name, "Имя профиля", width, bg);
-                    if wide {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            row_actions(ui, name)
+                Frame::none()
+                    .fill(p.surface_container_low)
+                    .rounding(m3::segment_rounding(position == 0, position + 1 == row_count))
+                    .inner_margin(Margin::symmetric(SPACE_16, SPACE_12))
+                    .show(ui, |ui| {
+                        m3::field_clearance(ui);
+                        let mut row_actions = |ui: &mut Ui, name: &str| {
+                            ui.spacing_mut().item_spacing.x = SPACE_8;
+                            if active {
+                                m3::chip(ui, p, "Активный профиль", true, Some(p.primary));
+                            } else {
+                                activate = m3::outline(ui, p, "Активировать", idle).clicked();
+                            }
+                            rename = m3::tonal(
+                                ui,
+                                p,
+                                "Сохранить имя",
+                                idle && name.trim() != current,
+                            )
+                            .clicked();
+                        };
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(56.0);
+                            ui.spacing_mut().item_spacing.x = SPACE_16;
+                            let (avatar_bg, avatar_fg) = if active {
+                                (p.primary_container, p.on_primary_container)
+                            } else {
+                                (p.surface_container_highest, p.on_surface_variant)
+                            };
+                            m3::avatar_text(ui, avatar_bg, avatar_fg, &(index as u16 + 1).to_string());
+                            let width = if wide {
+                                (ui.available_width() * 0.42).clamp(200.0, 300.0)
+                            } else {
+                                ui.available_width()
+                            };
+                            m3::text_field(ui, p, ("name", index), name, "Имя профиля", width, bg);
+                            if wide {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    row_actions(ui, name)
+                                });
+                            }
                         });
-                    }
-                });
-                if !wide {
-                    m3::actions(ui, |ui| row_actions(ui, name));
-                }
+                        if !wide {
+                            m3::actions(ui, |ui| row_actions(ui, name));
+                        }
+                    });
                 if rename {
                     job = Some(Job::RenameProfile {
                         profile: device.active,
@@ -1645,9 +1637,10 @@ impl App {
 
     fn by_profiles_view(&mut self, ui: &mut Ui, p: &Palette, names: &[String]) {
         let idle = !self.busy;
-        let bg = m3::card_fill(p, CardVariant::Outlined);
+        let new_bg = m3::card_fill(p, CardVariant::Filled);
+        let row_bg = p.surface_container_low;
         let mut action = None;
-        m3::card(ui, p, CardVariant::Outlined, |ui| {
+        m3::card(ui, p, CardVariant::Filled, |ui| {
             m3::card_header(
                 ui,
                 p,
@@ -1683,7 +1676,7 @@ impl App {
                     &mut self.new_profile_name,
                     "Имя профиля",
                     width,
-                    bg,
+                    new_bg,
                 );
                 if wide {
                     save(ui, self.new_profile_name.trim());
@@ -1714,55 +1707,73 @@ impl App {
                 ));
                 return;
             }
-            let wide = ui.available_width() >= 640.0;
+            let wide = ui.available_width() >= 740.0;
             for (index, stored) in names.iter().enumerate() {
                 if index != 0 {
-                    m3::divider(ui, p);
+                    ui.add_space(theme::SPACE_2);
                 }
-                m3::field_clearance(ui);
                 let name = self
                     .profile_names
                     .entry(index as u8)
                     .or_insert_with(|| stored.clone());
-                let mut row_actions = |ui: &mut Ui, name: &str| {
-                    ui.spacing_mut().item_spacing.x = SPACE_8;
-                    if m3::outline(ui, p, "Применить", idle).clicked() {
-                        action = Some(Job::ApplyByProfile(index));
-                    }
-                    if m3::tonal(
-                        ui,
-                        p,
-                        "Переименовать",
-                        idle && !name.is_empty() && name != stored,
-                    )
-                    .clicked()
-                    {
-                        action = Some(Job::RenameByProfile {
-                            index,
-                            name: name.to_owned(),
+                Frame::none()
+                    .fill(p.surface_container_low)
+                    .rounding(m3::segment_rounding(index == 0, index + 1 == names.len()))
+                    .inner_margin(Margin::symmetric(SPACE_16, SPACE_12))
+                    .show(ui, |ui| {
+                        m3::field_clearance(ui);
+                        let mut row_actions = |ui: &mut Ui, name: &str| {
+                            ui.spacing_mut().item_spacing.x = SPACE_8;
+                            if m3::outline(ui, p, "Применить", idle).clicked() {
+                                action = Some(Job::ApplyByProfile(index));
+                            }
+                            if m3::tonal(
+                                ui,
+                                p,
+                                "Переименовать",
+                                idle && !name.is_empty() && name != stored,
+                            )
+                            .clicked()
+                            {
+                                action = Some(Job::RenameByProfile {
+                                    index,
+                                    name: name.to_owned(),
+                                });
+                            }
+                        };
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(56.0);
+                            ui.spacing_mut().item_spacing.x = SPACE_16;
+                            m3::avatar_text(
+                                ui,
+                                p.secondary_container,
+                                p.on_secondary_container,
+                                &(index + 1).to_string(),
+                            );
+                            let width = if wide {
+                                (ui.available_width() * 0.42).clamp(200.0, 300.0)
+                            } else {
+                                ui.available_width()
+                            };
+                            m3::text_field(
+                                ui,
+                                p,
+                                ("by-profile", index),
+                                name,
+                                "Имя профиля",
+                                width,
+                                row_bg,
+                            );
+                            if wide {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    row_actions(ui, name.trim())
+                                });
+                            }
                         });
-                    }
-                };
-                ui.horizontal(|ui| {
-                    ui.set_min_height(56.0);
-                    ui.spacing_mut().item_spacing.x = SPACE_16;
-                    m3::avatar_text(
-                        ui,
-                        p.secondary_container,
-                        p.on_secondary_container,
-                        &(index + 1).to_string(),
-                    );
-                    let width = if wide { 260.0 } else { ui.available_width() };
-                    m3::text_field(ui, p, ("by-profile", index), name, "Имя профиля", width, bg);
-                    if wide {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            row_actions(ui, name.trim())
-                        });
-                    }
-                });
-                if !wide {
-                    m3::actions(ui, |ui| row_actions(ui, name.trim()));
-                }
+                        if !wide {
+                            m3::actions(ui, |ui| row_actions(ui, name.trim()));
+                        }
+                    });
             }
         });
         if let Some(job) = action {
@@ -1780,7 +1791,7 @@ impl App {
     // ------------------------------------------------------------ diagnostics
 
     fn transport_card(&self, ui: &mut Ui, p: &Palette, height: f32) {
-        m3::card_min_height(ui, p, CardVariant::Outlined, height, |ui| {
+        m3::card_min_height(ui, p, CardVariant::Filled, height, |ui| {
             let path = self
                 .device
                 .as_ref()
@@ -1816,7 +1827,7 @@ impl App {
     }
 
     fn access_card(&self, ui: &mut Ui, p: &Palette, height: f32) {
-        m3::card_min_height(ui, p, CardVariant::Outlined, height, |ui| {
+        m3::card_min_height(ui, p, CardVariant::Filled, height, |ui| {
             let pkexec = self.status.as_ref().map(|status| {
                 if status.permission.pkexec_available {
                     "pkexec доступен"
@@ -1858,11 +1869,11 @@ impl App {
 
     fn diagnostics_view(&mut self, ui: &mut Ui, p: &Palette) {
         if ui.available_width() >= 760.0 {
-            let width = (ui.available_width() - SPACE_16) / 2.0;
+            let width = (ui.available_width() - SPACE_24) / 2.0;
             let height = m3::measure(ui, width, |ui| self.transport_card(ui, p, 0.0))
                 .max(m3::measure(ui, width, |ui| self.access_card(ui, p, 0.0)));
             ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = SPACE_16;
+                ui.spacing_mut().item_spacing.x = SPACE_24;
                 ui.columns(2, |columns| {
                     self.transport_card(&mut columns[0], p, height);
                     self.access_card(&mut columns[1], p, height);
@@ -1897,58 +1908,65 @@ impl App {
                 ));
                 return;
             }
-            ui.visuals_mut().clip_rect_margin = 0.0;
-            ui.spacing_mut().scroll.floating = false;
-            ScrollArea::both()
+            ScrollArea::vertical()
                 .id_salt("frames")
-                .min_scrolled_height(240.0)
                 .max_height(360.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    egui::Grid::new("frame-table")
-                        .striped(false)
-                        .spacing(Vec2::new(SPACE_24, SPACE_8))
-                        .min_col_width(72.0)
-                        .show(ui, |ui| {
-                            let rule = |ui: &Ui| {
-                                let y = ui.cursor().top() - SPACE_4;
-                                ui.painter().hline(
-                                    ui.clip_rect().x_range(),
-                                    y,
-                                    egui::Stroke::new(1.0_f32, p.outline_variant),
-                                );
-                            };
-                            for label in
-                                ["Время, мс", "Направление", "Команда", "Смещение", "Байты"]
-                            {
-                                ui.add(
-                                    egui::Label::new(theme::text(
-                                        label,
-                                        Type::LabelLarge,
+                    ui.spacing_mut().item_spacing.y = theme::SPACE_2;
+                    let frame_count = self.log.len();
+                    for (index, frame) in self.log.iter().rev().enumerate() {
+                        Frame::none()
+                            .fill(p.surface_container_low)
+                            .rounding(m3::segment_rounding(index == 0, index + 1 == frame_count))
+                            .inner_margin(Margin::symmetric(SPACE_16, SPACE_12))
+                            .show(ui, |ui| {
+                                let content_width = ui.available_width();
+                                ui.set_width(content_width);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = SPACE_12;
+                                    m3::chip(ui, p, frame.dir, true, None);
+                                    ui.monospace(format!(
+                                        "0x{:04X} · +0x{:04X}",
+                                        frame.command, frame.offset
+                                    ));
+                                    ui.label(theme::text(
+                                        format!("{} {}", frame.at_ms, i18n::tr("мс")),
+                                        Type::LabelMedium,
                                         p.on_surface_variant,
-                                    ))
-                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                    ));
+                                });
+                                let sample = ui.painter().layout_no_wrap(
+                                    "00 ".into(),
+                                    egui::FontId::monospace(12.5),
+                                    p.on_surface,
                                 );
-                            }
-                            ui.end_row();
-                            rule(ui);
-                            for frame in self.log.iter().rev() {
-                                ui.monospace(frame.at_ms.to_string());
-                                ui.monospace(frame.dir);
-                                ui.monospace(format!("0x{:04X}", frame.command));
-                                ui.monospace(format!("0x{:04X}", frame.offset));
-                                ui.monospace(
-                                    frame
-                                        .bytes
-                                        .iter()
-                                        .map(|byte| format!("{byte:02X}"))
-                                        .collect::<Vec<_>>()
-                                        .join(" "),
+                                let per_line = (((content_width / sample.size().x).floor()
+                                    as usize)
+                                    / 4
+                                    * 4)
+                                    .clamp(4, 32);
+                                let bytes = frame
+                                    .bytes
+                                    .chunks(per_line)
+                                    .map(|chunk| {
+                                        chunk
+                                            .iter()
+                                            .map(|byte| format!("{byte:02X}"))
+                                            .collect::<Vec<_>>()
+                                            .join(" ")
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(bytes).monospace().color(p.on_surface),
+                                    )
+                                    .wrap()
+                                    .selectable(true),
                                 );
-                                ui.end_row();
-                                rule(ui);
-                            }
-                        });
+                            });
+                    }
                 });
         });
         if refresh {
@@ -1965,12 +1983,18 @@ impl App {
             self.toast = None;
             return;
         }
-        let fade = Duration::from_millis(150);
+        let fade = Duration::from_secs_f32(theme::motion_duration(ctx, 0.15));
         let age = toast.shown.elapsed();
-        let opacity = (age.as_secs_f32() / fade.as_secs_f32())
-            .min(remaining.as_secs_f32() / fade.as_secs_f32())
-            .clamp(0.0, 1.0);
-        if age < fade || remaining < fade {
+        let opacity = if fade.is_zero() {
+            1.0
+        } else {
+            (age.as_secs_f32() / fade.as_secs_f32())
+                .min(remaining.as_secs_f32() / fade.as_secs_f32())
+                .clamp(0.0, 1.0)
+        };
+        if fade.is_zero() {
+            ctx.request_repaint_after(remaining);
+        } else if age < fade || remaining < fade {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(remaining - fade);
@@ -2145,44 +2169,31 @@ fn panel_title(ui: &mut Ui, p: &Palette, title: &str) {
     ui.label(theme::text(title, Type::TitleMedium, p.on_surface));
 }
 
-/// Three side-by-side panels of equal height on wide windows, stacked otherwise.
-fn panel_row(
-    ui: &mut Ui,
-    p: &Palette,
-    id: &str,
-    weights: [f32; 3],
-    mut body: impl FnMut(&mut Ui, usize),
-) {
+/// One primary effects pane and a secondary pane combining adjustments and colour.
+fn lighting_panels(ui: &mut Ui, p: &Palette, mut body: impl FnMut(&mut Ui, usize)) {
     let width = ui.available_width();
-    if width < 900.0 {
-        for index in 0..3 {
-            m3::card(ui, p, CardVariant::Outlined, |ui| body(ui, index));
-        }
+    let combined = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui, usize)| {
+        body(ui, 1);
+        m3::divider(ui, p);
+        body(ui, 2);
+    };
+    if width < 740.0 {
+        m3::card(ui, p, CardVariant::Filled, |ui| body(ui, 0));
+        m3::card(ui, p, CardVariant::Filled, |ui| combined(ui, &mut body));
         return;
     }
-    let id = ui.make_persistent_id(id);
-    let min_height = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
-    let gap = SPACE_16;
-    let total = width - gap * 2.0;
-    let sum: f32 = weights.iter().sum();
-    let mut tallest = 0.0_f32;
+    let gap = SPACE_24;
+    let left = ((width - gap) * 0.54).floor();
+    let right = (width - gap - left).max(1.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        for (index, weight) in weights.into_iter().enumerate() {
-            let panel = (total * weight / sum).floor();
-            ui.allocate_ui_with_layout(Vec2::new(panel, 0.0), Layout::top_down(Align::Min), |ui| {
-                m3::card_min_height(ui, p, CardVariant::Outlined, min_height, |ui| {
-                    let top = ui.cursor().top();
-                    body(ui, index);
-                    tallest = tallest.max(ui.cursor().top() - top + 2.0 * SPACE_16);
-                });
-            });
-        }
+        ui.allocate_ui_with_layout(Vec2::new(left, 0.0), Layout::top_down(Align::Min), |ui| {
+            m3::card(ui, p, CardVariant::Filled, |ui| body(ui, 0));
+        });
+        ui.allocate_ui_with_layout(Vec2::new(right, 0.0), Layout::top_down(Align::Min), |ui| {
+            m3::card(ui, p, CardVariant::Filled, |ui| combined(ui, &mut body));
+        });
     });
-    if (tallest - min_height).abs() > 0.5 {
-        ui.data_mut(|data| data.insert_temp(id, tallest));
-        ui.ctx().request_repaint();
-    }
 }
 
 fn effect_picker(ui: &mut Ui, p: &Palette, form: &mut LightingForm, by: bool, bg: Color32) -> bool {
@@ -2190,10 +2201,25 @@ fn effect_picker(ui: &mut Ui, p: &Palette, form: &mut LightingForm, by: bool, bg
     if by {
         let gap = SPACE_8;
         let width = ui.available_width();
-        let columns = (((width + gap) / (120.0 + gap)).floor() as usize).max(1);
-        let chip = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
+        let min_chip = BY_LIGHT_EFFECTS
+            .iter()
+            .filter(|&&(effect, _)| effect != 21)
+            .map(|&(_, label)| {
+                ui.painter()
+                    .layout_no_wrap(
+                        i18n::tr(label).into_owned(),
+                        Type::LabelLarge.font(),
+                        p.on_surface,
+                    )
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max)
+            + SPACE_16;
+        let columns = (((width + gap) / (min_chip + gap)).floor() as usize).clamp(1, 3);
+        let chip = ((width - gap * (columns - 1) as f32) / columns as f32).floor().max(1.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(gap);
+            ui.spacing_mut().item_spacing = Vec2::new(gap, theme::SPACE_4);
             for &(effect, label) in BY_LIGHT_EFFECTS {
                 let wide = if effect == 21 { width } else { chip };
                 if m3::filter_chip(ui, p, label, form.effect == effect, wide).clicked()
@@ -2397,16 +2423,27 @@ fn keyboard_card(
         let mut preview = BTreeSet::new();
         let shown = if view.interactive { &mut *selected } else { &mut preview };
         if view.physical {
-            if ui.available_width() < 660.0 {
-                m3::supporting_text(ui, p, "Прокрутите раскладку вправо, чтобы увидеть остальные клавиши.");
+            if view.interactive {
+                let viewport = ui.available_width();
+                if viewport < 660.0 {
+                    m3::supporting_text(ui, p, "Прокрутите раскладку вправо, чтобы увидеть остальные клавиши.");
+                    ui.scope(|ui| {
+                        ui.spacing_mut().scroll.floating = false;
+                        ui.set_max_width(viewport);
+                        ScrollArea::horizontal()
+                            .id_salt("g75-keyboard")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                render_g75(ui, p, 660.0, colors, shown, true);
+                            });
+                    });
+                } else {
+                    render_g75(ui, p, viewport, colors, shown, true);
+                }
+            } else {
+                let width = ui.available_width();
+                render_g75(ui, p, width, colors, shown, false);
             }
-            ui.scope(|ui| {
-                ui.spacing_mut().scroll.floating = false;
-                ScrollArea::horizontal().id_salt("g75-keyboard").show(ui, |ui| {
-                    let width = ui.available_width().max(660.0);
-                    render_g75(ui, p, width, colors, shown, view.interactive);
-                });
-            });
         } else {
             let mut displayed = BTreeSet::new();
             let mut hits = KeyHits::default();
@@ -2417,7 +2454,17 @@ fn keyboard_card(
                     .iter()
                     .filter(|key| key.index < 128 && displayed.insert(key.index))
                 {
-                    render_key(ui, p, &key.name, key.index, 56.0, colors, shown, &mut hits);
+                    render_key(
+                        ui,
+                        p,
+                        &key.name,
+                        key.index,
+                        56.0,
+                        colors,
+                        shown,
+                        &mut hits,
+                        view.interactive,
+                    );
                 }
             });
             if view.interactive {
@@ -2426,6 +2473,112 @@ fn keyboard_card(
         }
     });
     enable
+}
+
+fn performance_rows(
+    ui: &mut Ui,
+    p: &Palette,
+    current: PerformanceSettings,
+    draft: &mut PerformanceSettings,
+) {
+    ui.spacing_mut().item_spacing.y = theme::SPACE_2;
+
+    let timer = draft.sleep_timer.or(current.sleep_timer);
+    let mut never = timer.is_some_and(|timer| timer.steps() == 0);
+    let mut steps = timer
+        .filter(|timer| timer.steps() > 0)
+        .or(current.sleep_timer.filter(|timer| timer.steps() > 0))
+        .map_or(2, SleepTimer::steps);
+    let details = if timer.is_some() {
+        "Только в беспроводном режиме."
+    } else {
+        "Текущее время сна неизвестно."
+    };
+    let delay_changed = performance_segment(ui, p, true, false, |ui| {
+        m3::setting_control(ui, p, "Таймер сна", details, |ui| {
+            m3::Slider::new("Таймер сна", &mut steps, 1, SleepTimer::MAX_STEPS, "")
+                .size(SliderSize::XSmall)
+                .value_text(if never { |_| "\u{2014}".into() } else { sleep_timer_label })
+                .inline_value(96.0)
+                .enabled(!never)
+                .show(ui, p)
+                .changed()
+        })
+    });
+    let never_changed = performance_segment(ui, p, false, false, |ui| {
+        m3::switch_row(ui, p, "Не переходить в сон", None, &mut never).changed()
+    });
+    if delay_changed || never_changed {
+        draft.sleep_timer = SleepTimer::from_steps(if never { 0 } else { steps })
+            .filter(|timer| Some(*timer) != current.sleep_timer);
+    }
+
+    performance_segment(ui, p, false, false, |ui| {
+        m3::setting_control(
+            ui,
+            p,
+            "Частота опроса",
+            "Как часто клавиатура передаёт данные компьютеру.",
+            |ui| {
+                let rate = draft.polling_rate.or(current.polling_rate);
+                let selected = PollingRate::ALL.iter().position(|item| Some(*item) == rate);
+                let labels = PollingRate::ALL.map(PollingRate::label);
+                if let Some(index) = m3::connected_group(
+                    ui,
+                    p,
+                    &labels,
+                    selected.unwrap_or(usize::MAX),
+                    m3::GroupSelection::Highlight,
+                ) {
+                    let rate = Some(PollingRate::ALL[index]);
+                    draft.polling_rate = rate.filter(|_| rate != current.polling_rate);
+                }
+            },
+        );
+    });
+
+    performance_segment(ui, p, false, true, |ui| {
+        let latency = draft.ultra_low_latency.or(current.ultra_low_latency);
+        let mut enabled = latency.unwrap_or_default();
+        let details = if latency.is_some() {
+            "Режим минимальной задержки ввода"
+        } else {
+            "Текущее состояние неизвестно."
+        };
+        if m3::switch_row(ui, p, "Сверхнизкая задержка", Some(details), &mut enabled).changed() {
+            draft.ultra_low_latency =
+                Some(enabled).filter(|_| Some(enabled) != current.ultra_low_latency);
+        }
+    });
+}
+
+fn performance_segment<R>(
+    ui: &mut Ui,
+    p: &Palette,
+    first: bool,
+    last: bool,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    Frame::none()
+        .fill(p.surface_container_low)
+        .rounding(m3::segment_rounding(first, last))
+        .inner_margin(Margin::symmetric(SPACE_16, SPACE_8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui)
+        })
+        .inner
+}
+
+fn sleep_timer_label(steps: u32) -> String {
+    let minutes = steps / 2;
+    if steps % 2 == 0 {
+        format!("{minutes} {}", i18n::tr("мин"))
+    } else if minutes == 0 {
+        format!("30 {}", i18n::tr("с"))
+    } else {
+        format!("{minutes} {} 30 {}", i18n::tr("мин"), i18n::tr("с"))
+    }
 }
 
 fn color_controls(ui: &mut Ui, p: &Palette, form: &mut LightingForm, by: bool) -> bool {
@@ -2478,62 +2631,68 @@ fn kv_row(ui: &mut Ui, p: &Palette, label: &str, value: &str) {
 
 /// Status row with a leading check / cross icon (40 dp).
 fn status_row(ui: &mut Ui, p: &Palette, label: &str, ok: bool, value: &str) -> egui::Response {
-    ui.horizontal(|ui| {
-        ui.set_min_height(40.0);
-        ui.spacing_mut().item_spacing.x = SPACE_12;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
-        let (icon, color) = if ok {
-            (Icon::Check, p.primary)
-        } else {
-            (Icon::Close, p.error)
-        };
-        m3::paint_icon(ui.painter(), rect, icon, color);
-        ui.label(theme::text(label, Type::BodyMedium, p.on_surface));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(
-                egui::Label::new(theme::text(value, Type::BodyMedium, p.on_surface_variant))
-                    .truncate(),
-            );
-        });
-    })
-    .response
+    Frame::none()
+        .fill(p.surface_container_low)
+        .rounding(theme::RADIUS_SM)
+        .inner_margin(Margin::symmetric(SPACE_16, SPACE_4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(40.0);
+                ui.spacing_mut().item_spacing.x = SPACE_12;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                let (icon, color) = if ok {
+                    (Icon::Check, p.tertiary)
+                } else {
+                    (Icon::Close, p.error)
+                };
+                m3::paint_icon(ui.painter(), rect, icon, color);
+                ui.label(theme::text(label, Type::BodyMedium, p.on_surface));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(theme::text(value, Type::BodyMedium, p.on_surface_variant))
+                            .truncate(),
+                    );
+                });
+            });
+        })
+        .response
 }
 
 impl App {
     fn show(&mut self, ctx: &egui::Context) -> f32 {
+        self.disclosure_closing = false;
         let p = Palette::for_mode(self.mode);
         let class = WindowClass::from_width(ctx.screen_rect().width());
         self.navigation(ctx, &p, class);
         let bar = self.top_bar(ctx, &p, class);
         let margin = class.margin();
+        let chrome_width = if class == WindowClass::Compact {
+            0.0
+        } else if wide_rail(ctx) {
+            theme::WIDE_RAIL_WIDTH
+        } else {
+            theme::RAIL_WIDTH
+        };
+        let content_width = (ctx.screen_rect().width() - chrome_width - margin * 2.0)
+            .max(0.0)
+            .min(theme::CONTENT_WIDTH);
         let overflow = egui::CentralPanel::default()
-            .frame(
-                Frame::none()
-                    .fill(p.surface_container_low)
-                    .rounding(egui::Rounding {
-                        nw: if class == WindowClass::Compact {
-                            0.0
-                        } else {
-                            theme::RADIUS_XXL
-                        },
-                        ..egui::Rounding::ZERO
-                    }),
-            )
+            .frame(Frame::none().fill(p.surface))
             .show(ctx, |ui| {
                 let view = self.view;
                 let output = ScrollArea::vertical()
                     .id_salt(view as u8)
                     .auto_shrink([false; 2])
-                    .show(ui, |ui| {
+                    .show_viewport(ui, |ui, viewport| {
                         Frame::none()
                             .inner_margin(Margin {
                                 left: margin,
                                 right: margin,
-                                top: SPACE_24,
-                                bottom: SPACE_24,
+                                top: margin,
+                                bottom: margin,
                             })
                             .show(ui, |ui| {
-                                m3::centered(ui, theme::CONTENT_WIDTH, |ui| {
+                                m3::centered(ui, content_width, |ui| {
                                     ui.spacing_mut().item_spacing.y = SPACE_24;
                                     self.page_intro(ui, &p, class);
                                     match view {
@@ -2544,6 +2703,7 @@ impl App {
                                     }
                                 });
                             });
+                        settle_disclosure_scroll(ui, viewport, self.disclosure_closing);
                     });
                 self.scrolled = output.state.offset.y > 0.5;
                 output.content_size.x - output.inner_rect.width()
@@ -2559,6 +2719,47 @@ impl App {
         self.snackbar(ctx, &p, class);
         overflow
     }
+}
+
+#[derive(Clone, Copy)]
+enum DisclosureScroll {
+    Held,
+    Settling { from: f32, started: f64 },
+}
+
+fn settle_disclosure_scroll(ui: &mut Ui, viewport: egui::Rect, closing: bool) {
+    let id = ui.id().with("disclosure-scroll");
+    let offset = viewport.top();
+    let natural_max = (ui.min_size().y - viewport.height()).max(0.0);
+    let duration = theme::motion_duration(ui.ctx(), theme::MOTION_DISCLOSURE);
+    if offset <= natural_max + 0.5 || duration == 0.0 {
+        ui.data_mut(|data| data.remove::<DisclosureScroll>(id));
+        return;
+    }
+    let previous = ui.data(|data| data.get_temp::<DisclosureScroll>(id));
+    let (maximum, state) = if closing {
+        // Keep the scroll area from clamping the offset while the card shrinks.
+        (offset, DisclosureScroll::Held)
+    } else {
+        let now = ui.input(|input| input.time);
+        let (from, started) = match previous {
+            Some(DisclosureScroll::Held) => (offset, now),
+            Some(DisclosureScroll::Settling { from, started }) => (from, started),
+            None => return,
+        };
+        let t = ((now - started) as f32 / duration).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            ui.data_mut(|data| data.remove::<DisclosureScroll>(id));
+            ui.ctx().request_repaint();
+            return;
+        }
+        let eased = t * t * (3.0 - 2.0 * t);
+        let ceiling = egui::lerp(from..=natural_max, eased);
+        (ceiling.min(offset), DisclosureScroll::Settling { from, started })
+    };
+    ui.expand_to_include_y(ui.min_rect().top() + viewport.height() + maximum);
+    ui.data_mut(|data| data.insert_temp(id, state));
+    ui.ctx().request_repaint();
 }
 
 fn wide_rail(ctx: &egui::Context) -> bool {
@@ -2725,6 +2926,7 @@ fn render_g75(
                     colors,
                     selected,
                     &mut hits,
+                    interactive,
                 );
             }
         });
@@ -2811,12 +3013,22 @@ fn render_key(
     colors: &[String],
     selected: &BTreeSet<u32>,
     hits: &mut KeyHits,
+    interactive: bool,
 ) {
     let color = colors
         .get(index as usize)
         .and_then(|value| parse_rgb(value))
         .map(|[r, g, b]| Color32::from_rgb(r, g, b));
-    let resp = m3::keycap(ui, p, label, index, color, selected.contains(&index), width);
+    let resp = m3::keycap(
+        ui,
+        p,
+        label,
+        index,
+        color,
+        selected.contains(&index),
+        width,
+        !interactive,
+    );
     hits.rects.push((index, resp.rect));
     if resp.has_focus()
         && ui.input(|input| {
@@ -2847,7 +3059,8 @@ fn device_row(
 ) -> bool {
     let mut connect = false;
     let name = row.model_name.as_deref().unwrap_or(&row.name);
-    let info = format!("{} · {}:{}", row.node, row.vid_hex, row.pid_hex);
+    let connection = if row.by_wired { "USB · " } else { "" };
+    let info = format!("{connection}{} · {}:{}", row.node, row.vid_hex, row.pid_hex);
     let fill = if connected {
         p.secondary_container
     } else {

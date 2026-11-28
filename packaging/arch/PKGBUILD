@@ -9,7 +9,7 @@ _root="$(realpath "$startdir/../..")"
 
 pkgname=mchose-hub-rs
 pkgver="$(sed -n 's/^version = "\(.*\)"/\1/p' "$_root/Cargo.toml" | head -n1)"
-pkgrel=3
+pkgrel=1
 pkgdesc='Native MCHOSE keyboard configurator: lighting, per-key colour, profiles, diagnostics'
 arch=('x86_64' 'aarch64')
 url='https://github.com/sinkclose/mchose-hub-rs'

@@ -1,3 +1,9 @@
 # MCHOSE keyboards: give the logged-in user access to the vendor hidraw
 # interface so MCHOSE Hub can run without root or a per-device rule.
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="41e4", TAG+="uaccess"
+
+# Wired BY keyboards use a non-boot HID interface under OEM USB IDs.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="258a", ATTRS{idProduct}=="010c", IMPORT{builtin}="usb_id"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="fa09", IMPORT{builtin}="usb_id"
+SUBSYSTEM=="hidraw", ENV{ID_USB_VENDOR_ID}=="258a", ENV{ID_USB_MODEL_ID}=="010c", ATTRS{bInterfaceSubClass}=="00", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ENV{ID_USB_VENDOR_ID}=="3554", ENV{ID_USB_MODEL_ID}=="fa09", ATTRS{bInterfaceSubClass}=="00", TAG+="uaccess"
